@@ -286,6 +286,8 @@ const pt = {
   "Share game activity": "Partilhar atividade de jogo",
   "Show the current game and achievement progress on your Discord profile.": "Mostra o jogo atual e o progresso das conquistas no seu perfil do Discord.",
   "Discord Application ID": "ID da aplicação do Discord",
+  "Discord Application ID (optional override)": "ID da aplicação do Discord (substituição opcional)",
+  "1577441477959622736 (Default)": "1577441477959622736 (Predefinido)",
   "Use the built-in ID": "Utilizar o ID incluído",
   "Enter your Application ID": "Introduza o ID da sua aplicação",
   "A Discord Application ID is required for this build.": "Esta versão requer um ID de aplicação do Discord.",

@@ -11,10 +11,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{io, sync::mpsc, thread, time::Duration};
 
-const BUILTIN_APP_ID: &str = match option_env!("GAMEVAULT_DISCORD_APP_ID") {
-    Some(id) => id,
-    None => "1577441477959622736",
-};
+const BUILTIN_APP_ID: &str = "1577441477959622736";
 const LOGO_ASSET_KEY: &str = "gamevault_logo";
 const LOGO_TEXT: &str = "GameVault";
 const MAX_DISCORD_ASSET_LEN: usize = 256;

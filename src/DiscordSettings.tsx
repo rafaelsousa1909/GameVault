@@ -50,10 +50,10 @@ export function DiscordSettings() {
         event.preventDefault();
         if (saved && !busy) void update({ ...saved, application_id: id.trim() });
       }}>
-        <label htmlFor="discord-app-id">{t("Discord Application ID")}</label>
+        <label htmlFor="discord-app-id">{t("Discord Application ID (optional override)")}</label>
         <div className="file-control">
           <input id="discord-app-id" inputMode="numeric" autoComplete="off" value={id} disabled={!saved || busy}
-            placeholder={saved?.has_builtin_id ? t("Use the built-in ID") : t("Enter your Application ID")}
+            placeholder={t("1577441477959622736 (Default)")}
             onChange={(event) => { setId(event.target.value); setNotice(false); }} />
           <button disabled={!saved || busy || saved.application_id === id.trim()}>{t("Save")}</button>
         </div>
