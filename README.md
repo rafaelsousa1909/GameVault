@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128.png" width="96" alt="GameVault Logo" />
+  <img src="src-tauri/icons/128x128.png" width="92" alt="GameVault Logo" />
 </p>
 <h1 align="center">GameVault</h1>
 <p align="center">A fast, native Windows game library, playtime tracker, and achievement engine built with Rust and Tauri v2.</p>
@@ -15,10 +15,15 @@
 
 <p align="center">
   <a href="#download--quick-start">Download</a> ·
-  <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#build-from-source">Build from Source</a>
+  <a href="#features">Features</a> ·
+  <a href="#build-from-source">Build from Source</a> ·
+  <a href="#architecture">Architecture</a>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/hero-library.png"><img src="docs/screenshots/hero-library.png" width="920" alt="GameVault library showing cover art, playtime, backlog status, and achievement counts" /></a><br />
+  <em>The GameVault library with playtime and achievement progress at a glance.</em>
 </p>
 
 ## Download & Quick Start
@@ -48,7 +53,25 @@ Windows may flag an installer without an Authenticode signature or established d
 
 ## Screenshots
 
-Screenshots have yet to be added to the [gallery folder](docs/screenshots/).
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/screenshots/setup-language.png"><img src="docs/screenshots/setup-language.png" width="460" alt="Setup wizard offering English and Portuguese" /></a><br />
+      <strong>Language</strong><br />Choose English or European Portuguese.
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/screenshots/setup-theme.png"><img src="docs/screenshots/setup-theme.png" width="460" alt="Setup wizard showing five theme presets and the accent glow toggle" /></a><br />
+      <strong>Theme</strong><br />Preview a preset and adjust accent glow.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/screenshots/setup-steam.png"><img src="docs/screenshots/setup-steam.png" width="460" alt="Optional Steam integration step in the setup wizard" /></a><br />
+      <strong>Steam integration</strong><br />Connect Steam achievements during setup or skip this step.
+    </td>
+    <td></td>
+  </tr>
+</table>
 
 ## Architecture
 
