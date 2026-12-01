@@ -22,6 +22,8 @@ steam-vdf-parser = "0.1.2"
 tauri = { version = "~2.12.0", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-dialog = "~2.8.0"
 tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }

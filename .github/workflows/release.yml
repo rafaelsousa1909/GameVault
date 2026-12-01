@@ -39,6 +39,8 @@ jobs:
         shell: pwsh
         env:
           GAMEVAULT_DISCORD_APP_ID: ${{ vars.GAMEVAULT_DISCORD_APP_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -53,7 +55,18 @@ jobs:
           $exe = Get-Item -LiteralPath 'src-tauri/target/release/gamevault.exe' -ErrorAction Stop
           $installers = @(Get-ChildItem -LiteralPath 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -File)
           if ($installers.Count -ne 1) { throw 'Expected exactly one NSIS setup executable.' }
-          $assets = @($exe.FullName, $installers[0].FullName)
+          $signature = Get-Item -LiteralPath ($installers[0].FullName + '.sig') -ErrorAction Stop
+          $version = (Get-Content -Raw 'src-tauri/tauri.conf.json' | ConvertFrom-Json).version
+          if ($env:RELEASE_TAG -ne "v$version") { throw 'Tag and application version must match.' }
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/$($installers[0].Name)"
+          $manifest = @{
+            version = $version
+            notes = "GameVault $env:RELEASE_TAG"
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = @{ 'windows-x86_64' = @{ signature = (Get-Content -Raw $signature.FullName).Trim(); url = $url } }
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'latest.json'
+          $assets = @($exe.FullName, $installers[0].FullName, $signature.FullName, 'latest.json')
           gh release view "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload "$env:RELEASE_TAG" @assets --clobber --repo "$env:GITHUB_REPOSITORY"

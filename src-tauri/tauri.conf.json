@@ -48,14 +48,29 @@
       "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost https://*.steamstatic.com https://steamcdn-a.akamaihd.net https://*.gog-statics.com https://images.gog.com https://upload.wikimedia.org https://media.rawg.io https://np.sentl.com https://psntrophyleaders.com https://i.psnprofiles.com",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$LOCALDATA/GameVault/cache/**"]
+        "scope": [
+          "$LOCALDATA/GameVault/cache/**"
+        ]
       }
     }
   },
   "bundle": {
     "active": true,
     "useLocalToolsDir": true,
-    "targets": ["nsis"],
-    "icon": ["icons/icon.ico"]
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/rafaelsousa1909/GameVault/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZFODhERDNEMjMzNzlGODEKUldTQm56Y2pQZDJJL2t1MGdpRHVsdFI5TWF5TGUvL0NsV2EySk0wUUhIU1YwNDArOWdXckdIaEQK"
+    }
   }
 }

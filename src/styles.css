@@ -964,6 +964,10 @@ input[type="checkbox"], input[type="color"] { -webkit-user-select: none; user-se
 .setup-actions, .setup-forward { display: flex; flex-wrap: wrap; gap: 8px; }
 .setup-actions { justify-content: space-between; margin-top: 20px; }
 .setup-forward { justify-content: flex-end; margin-inline-start: auto; }
+.update-banner { width: min(100%, max(72rem, 88vw)); margin: 16px auto; padding: 14px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; border: 1px solid var(--accent-border); border-radius: 10px; background: var(--bg-surface); }
+.update-notes { max-height: 120px; overflow: auto; white-space: pre-wrap; color: var(--text-muted); margin-top: 6px; }
+.update-banner progress { width: min(100%, 300px); accent-color: var(--accent-primary); }
+.update-actions { display: flex; gap: 8px; align-items: center; }
 @media (max-width: 760px) {
   .overview-grid { grid-template-columns: 1fr; }
 }

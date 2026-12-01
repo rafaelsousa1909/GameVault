@@ -35,6 +35,8 @@ pub fn run() {
     tauri::async_runtime::set(runtime.handle().clone());
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
             if !arguments
                 .iter()
@@ -140,6 +142,7 @@ pub fn run() {
             commands::save_theme_preferences,
             commands::get_library_stats,
             commands::export_backup,
+            commands::flush_for_update,
             commands::import_backup,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,

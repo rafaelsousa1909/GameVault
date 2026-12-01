@@ -7,6 +7,7 @@ import { Appearance } from "./Appearance";
 import { LanguagePicker } from "./LanguagePicker";
 import { BackupSettings } from "./BackupSettings";
 import { DiscordSettings } from "./DiscordSettings";
+import { UpdateSettings, type UpdatesState } from "./Updates";
 import type { ThemeSettings } from "./theme";
 
 type SavedSettings = {
@@ -17,16 +18,17 @@ type SavedSettings = {
 };
 
 export function Settings({
-  onClose, theme, onPreviewTheme, onThemeSaved, onRunSetup,
+  onClose, theme, onPreviewTheme, onThemeSaved, onRunSetup, updates,
 }: {
   onClose: () => void;
   theme: ThemeSettings;
   onPreviewTheme: (theme: ThemeSettings) => void;
   onThemeSaved: (theme: ThemeSettings) => void;
   onRunSetup: () => void;
+  updates: UpdatesState;
 }) {
   const { t, errorMessage } = useI18n();
-  const [tab, setTab] = useState<"appearance" | "general">("appearance");
+  const [tab, setTab] = useState<"appearance" | "general" | "updates">("appearance");
   const [settings, setSettings] = useState<SavedSettings | null>(null);
   const [key, setKey] = useState("");
   const [removeKey, setRemoveKey] = useState(false);
@@ -80,8 +82,10 @@ export function Settings({
       <div className="settings-tabs filters" role="group" aria-label={t("Settings sections")}>
         <button type="button" aria-pressed={tab === "appearance"} onClick={() => { setTab("appearance"); setShowSteamId(false); }}>{t("Appearance")}</button>
         <button type="button" aria-pressed={tab === "general"} onClick={() => setTab("general")}>{t("General")}</button>
+        <button type="button" aria-pressed={tab === "updates"} onClick={() => setTab("updates")}>{t("About / Updates")}</button>
       </div>
       <div className="settings-body">
+        {tab === "updates" && <UpdateSettings state={updates} />}
         <div hidden={tab !== "appearance"}>
           <Appearance current={theme} onPreview={onPreviewTheme} onSaved={onThemeSaved} />
         </div>

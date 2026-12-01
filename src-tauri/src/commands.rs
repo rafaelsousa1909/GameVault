@@ -902,6 +902,12 @@ pub(crate) async fn save_theme_preferences(
 }
 
 #[tauri::command]
+pub(crate) async fn flush_for_update(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    library_only(&window)?;
+    query(move || app.state::<Tracker>().flush()).await
+}
+
+#[tauri::command]
 pub(crate) async fn export_backup(
     window: WebviewWindow,
     database: State<'_, Database>,

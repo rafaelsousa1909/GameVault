@@ -9,6 +9,7 @@ import { GameDetails } from "./GameDetails";
 import { Artwork, TrackingBar } from "./LibraryUi";
 import { SteamImport } from "./SteamImport";
 import { Settings } from "./Settings";
+import { UpdateBanner, useUpdates } from "./Updates";
 import { Onboarding } from "./Onboarding";
 import { LaunchButton } from "./LaunchButton";
 import { Stats } from "./Stats";
@@ -31,6 +32,7 @@ function achievementRate(game: Game) {
 
 export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; firstRun: boolean }) {
   const { t, text, locale, errorMessage } = useI18n();
+  const updates = useUpdates();
   const [games, setGames] = useState<Game[] | null>(null);
   const [tracking, setTracking] = useState<TrackingStatus | null>(null);
   const [trackingReady, setTrackingReady] = useState(false);
@@ -166,6 +168,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
       </header>
 
       <div className={onboarding ? "shell-content setup-stage" : "shell-content"} ref={content}>
+      {!onboarding && <UpdateBanner state={updates} />}
       {onboarding ? <Onboarding initialTheme={theme} onPreview={setThemePreview}
         onCancel={onboarding === "manual" ? () => { setOnboarding(null); setThemePreview(null); } : undefined}
         onFinish={(saved) => {
@@ -261,6 +264,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
       {panel?.kind === "settings" && <Settings
         onClose={closePanel} theme={theme} onPreviewTheme={setThemePreview}
         onThemeSaved={(saved) => { setTheme(saved); setThemePreview(null); }}
+        updates={updates}
         onRunSetup={() => { closePanel(); setOnboarding("manual"); }}
       />}
       {panel?.kind === "steam" && (

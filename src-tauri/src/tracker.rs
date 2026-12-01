@@ -52,12 +52,15 @@ pub(crate) struct TrackingStatus {
 }
 
 type LiveStatus = Arc<Mutex<Option<TrackingStatus>>>;
-type QuitReply = mpsc::Sender<Result<(), String>>;
+enum Request {
+    Quit(mpsc::Sender<Result<(), String>>),
+    Flush(mpsc::Sender<Result<(), String>>),
+}
 type RomProcesses = Arc<Mutex<HashMap<u32, (i64, Child)>>>;
 
 pub(crate) struct Tracker {
     status: LiveStatus,
-    quit: mpsc::Sender<QuitReply>,
+    quit: mpsc::Sender<Request>,
     roms: RomProcesses,
 }
 
@@ -92,7 +95,17 @@ impl Tracker {
 
     pub fn shutdown(&self) -> Result<(), String> {
         let (reply, result) = mpsc::channel();
-        self.quit.send(reply).map_err(|error| error.to_string())?;
+        self.quit
+            .send(Request::Quit(reply))
+            .map_err(|error| error.to_string())?;
+        result.recv().map_err(|error| error.to_string())?
+    }
+
+    pub fn flush(&self) -> Result<(), String> {
+        let (reply, result) = mpsc::channel();
+        self.quit
+            .send(Request::Flush(reply))
+            .map_err(|error| error.to_string())?;
         result.recv().map_err(|error| error.to_string())?
     }
 }
@@ -167,12 +180,19 @@ impl Worker {
         }
     }
 
-    fn run(mut self, requests: mpsc::Receiver<QuitReply>) {
+    fn run(mut self, requests: mpsc::Receiver<Request>) {
         let mut last_tick = Instant::now();
         let mut next_tick = last_tick;
         loop {
             match requests.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
-                Ok(reply) => {
+                Ok(Request::Flush(reply)) => {
+                    let result = self
+                        .active
+                        .as_ref()
+                        .map_or(Ok(()), |session| session.flush(&self.database, false));
+                    let _ = reply.send(result);
+                }
+                Ok(Request::Quit(reply)) => {
                     let result = self.finish_session(false);
                     let stop = result.is_ok();
                     let _ = reply.send(result);
