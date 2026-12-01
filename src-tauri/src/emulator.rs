@@ -1,6 +1,8 @@
 use crate::{
-    achievements::{playing_since, publish, unlocked_entry, valid_api_name},
-    db::Database,
+    achievements::{
+        playing_since, publish, rpcs3, unlocked_entry, valid_api_name, AchievementEngine,
+    },
+    db::{AchievementWrite, Database},
 };
 use notify::{event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
@@ -14,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::AppHandle;
+use tauri::Manager;
 use walkdir::WalkDir;
 
 const DEBOUNCE: Duration = Duration::from_millis(220);
@@ -51,9 +54,24 @@ fn roots(database: &Database) -> Vec<PathBuf> {
     if let Some(roaming) = env::var_os("APPDATA").filter(|directory| !directory.is_empty()) {
         let roaming = PathBuf::from(roaming);
         roots.extend(
-            ["GSE Saves", "Goldberg SteamEmu Saves", "Steam/CODEX"]
-                .map(|subdir| roaming.join(subdir)),
+            [
+                "GSE Saves",
+                "Goldberg SteamEmu Saves",
+                "Steam/CODEX",
+                "rpcs3/dev_hdd0/home",
+            ]
+            .map(|subdir| roaming.join(subdir)),
         );
+    }
+    if let Ok(games) = database.non_steam_emulator_games() {
+        for (_, _, exe_path, _) in games {
+            if let Some(parent) = exe_path.as_deref().and_then(|p| Path::new(p).parent()) {
+                let hdd_home = parent.join("dev_hdd0").join("home");
+                if hdd_home.is_dir() {
+                    roots.push(hdd_home);
+                }
+            }
+        }
     }
     let public = env::var_os("PUBLIC")
         .filter(|directory| !directory.is_empty())
@@ -125,7 +143,7 @@ fn run(
                     EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any
                 ) {
                     for path in event.paths {
-                        if locate_file(&targets, &path).is_some() {
+                        if locate_file(&targets, &path).is_some() || is_tropusr_file(&path) {
                             pending.insert(path, (Instant::now() + DEBOUNCE, 0));
                         }
                     }
@@ -150,6 +168,12 @@ fn run(
                 {
                     pending.insert(path, (now + DEBOUNCE, retry + 1));
                 }
+            } else if is_tropusr_file(&path)
+                && process_rpcs3_update(&app, &database, true).is_err()
+                && retry < 2
+                && path.is_file()
+            {
+                pending.insert(path, (now + DEBOUNCE, retry + 1));
             }
         }
     }
@@ -214,6 +238,59 @@ fn replay(app: &AppHandle, database: &Database, roots: &HashSet<PathBuf>, notify
             }
         }
     }
+}
+
+fn is_tropusr_file(file: &Path) -> bool {
+    file.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("TROPUSR.DAT"))
+}
+
+fn process_rpcs3_update(app: &AppHandle, database: &Database, notify: bool) -> Result<(), String> {
+    let settings = database.integration_settings()?;
+    let games = database.non_steam_emulator_games()?;
+    let Some(engine) = app.try_state::<std::sync::Arc<AchievementEngine>>() else {
+        return Ok(());
+    };
+    let cache = engine.cache_dir();
+    for (game_id, title, exe_path, launch_args) in games {
+        let trophies = rpcs3::scan_game_trophies(
+            &title,
+            exe_path.as_deref(),
+            launch_args.as_deref(),
+            &settings.custom_emulator_paths,
+            cache,
+        );
+        if trophies.is_empty() {
+            continue;
+        }
+        let entries: Vec<AchievementWrite> = trophies
+            .into_iter()
+            .filter(|t| t.unlocked)
+            .map(|t| AchievementWrite {
+                api_name: format!("psn:{:03}", t.id),
+                title: t.title,
+                description: t.description,
+                icon_path: t.icon_file.map(|p| p.to_string_lossy().into_owned()),
+                icon_gray_path: None,
+                source: "local_emu",
+                grade: t.grade,
+                rarity: None,
+                has_definition: false,
+                unlocked: true,
+                unlock_epoch: t.unlock_epoch,
+            })
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        let since = playing_since(app, Some(game_id));
+        let unlocks = database.write_non_steam_achievements(game_id, &entries, since)?;
+        if !unlocks.is_empty() {
+            publish(app, Some(game_id), unlocks, notify && since.is_some());
+        }
+    }
+    Ok(())
 }
 
 fn locate_file(roots: &[PathBuf], file: &Path) -> Option<u32> {

@@ -1,9 +1,10 @@
 import { useI18n } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, type FormEvent } from "react";
+import { CatalogResultList, ManualGameForm } from "./CatalogSearch";
 import { CloseButton, Modal, StatusOptions } from "./LibraryUi";
 import { RomImport } from "./RomImport";
-import { chooseExecutable, errorText, type SteamMatch } from "./library";
+import { chooseExecutable, errorText, type CatalogCandidate } from "./library";
 
 export function AddGame({ onClose, onAdded, onRomsImported }: {
   onClose: () => void;
@@ -13,8 +14,9 @@ export function AddGame({ onClose, onAdded, onRomsImported }: {
   const { t, errorMessage } = useI18n();
   const [mode, setMode] = useState<"installed" | "backlog" | "roms">("installed");
   const [search, setSearch] = useState("");
-  const [results, setResults] = useState<SteamMatch[] | null>(null);
+  const [results, setResults] = useState<CatalogCandidate[] | null>(null);
   const [searchError, setSearchError] = useState("");
+  const [manualBacklog, setManualBacklog] = useState(false);
   const [title, setTitle] = useState("");
   const [exePath, setExePath] = useState("");
   const [status, setStatus] = useState("Playing");
@@ -25,43 +27,58 @@ export function AddGame({ onClose, onAdded, onRomsImported }: {
   const term = search.trim();
 
   useEffect(() => {
-    if (mode !== "backlog" || term.length < 2) return;
+    if (mode !== "backlog" || manualBacklog || term.length < 2) return;
     let active = true;
     const timer = setTimeout(() => {
-      void invoke<SteamMatch[]>("search_metadata", { query: term }).then(
-        async (matches) => {
+      void invoke<CatalogCandidate[]>("search_games_catalog", { query: term }).then(
+        (matches) => {
           if (!active) return;
-          const top = matches.slice(0, 6);
-          setResults(top);
-          if (top.length === 0) return;
-          const years = await invoke<Record<number, number>>("get_backlog_release_years", {
-            appIds: top.map((match) => match.steam_app_id),
-          }).catch(() => ({} as Record<number, number>));
-          if (active) setResults(top.map((match) => ({ ...match, release_year: years[match.steam_app_id] })));
+          setResults(matches.slice(0, 12));
+          setSearchError("");
         },
-        (reason: unknown) => { if (active) setSearchError(errorText(reason)); },
+        (reason: unknown) => {
+          if (active) setSearchError(errorText(reason));
+        },
       );
-    }, 450);
+    }, 350);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [mode, term]);
+  }, [manualBacklog, mode, term]);
 
   function switchMode(next: typeof mode) {
     if (next === mode) return;
     setError("");
     setResults(null);
     setSearchError("");
+    setManualBacklog(false);
     setMode(next);
   }
 
-  async function addBacklog(match: SteamMatch) {
+  async function addCatalogBacklog(candidate: CatalogCandidate) {
     if (locked) return;
     setSaving(true);
     setError("");
     try {
-      await invoke<number>("add_backlog_game", { title: match.title, steamAppId: match.steam_app_id });
+      await invoke<number>("add_catalog_backlog_game", { candidate });
+      onAdded(true);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function addManualBacklog(customTitle: string, coverSource: string) {
+    if (locked) return;
+    setSaving(true);
+    setError("");
+    try {
+      await invoke<number>("add_manual_backlog_game", {
+        title: customTitle,
+        coverSource: coverSource || null,
+      });
       onAdded(true);
     } catch (reason) {
       setError(errorText(reason));
@@ -134,42 +151,79 @@ export function AddGame({ onClose, onAdded, onRomsImported }: {
           <button type="button" onClick={onClose} disabled={locked}>{t("Cancel")}</button>
           <button className="primary" disabled={locked || !exePath || !title.trim()}>{saving ? t("Saving…") : t("Save game")}</button>
         </footer>
-      </form> : mode === "backlog" ? <section className="dialog-form" aria-label={t("Steam Store search")}>
-        <label className="field">
-          <span>{t("Search Steam Store")}</span>
-          <input type="search" value={search} disabled={saving} placeholder={t("Enter a game title")}
-            onChange={(event) => {
-              const next = event.target.value;
-              if (next.trim() !== term) {
-                setResults(null);
-                setSearchError("");
-              }
-              setError("");
-              setSearch(next);
-            }} />
-        </label>
-        {searchError ? <p className="error" role="alert" title={searchError}>{errorMessage(searchError)}</p> : term.length >= 2 && (
-          results === null ? <p role="status" className="muted">{t("Searching Steam…")}</p> :
-            results.length === 0 ? <p role="status" className="muted">{t("No games found.")}</p> :
-              <ul className="match-list backlog-results">
-                {results.map((match) => (
-                  <li key={match.steam_app_id}>
-                    <button className="match-result" type="button" disabled={saving} onClick={() => void addBacklog(match)}>
-                      <span className="match-thumbnail backlog-thumbnail" aria-hidden="true">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                          <rect x="4" y="6" width="16" height="12" rx="3" /><path d="M7 12h6m-3-3v6m6-4h1m1 3h1" />
-                        </svg>
-                        {match.tiny_image && <img src={match.tiny_image} alt="" referrerPolicy="no-referrer"
-                          onError={(event) => { event.currentTarget.hidden = true; }} />}
-                      </span>
-                      <span>{match.title}<small>{match.release_year ?? t("Year unavailable")} · {t("App ID")} {match.steam_app_id}</small></span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+      </form> : mode === "backlog" ? <section className="dialog-form" aria-label={t("Catalog search")}>
+        {manualBacklog ? (
+          <>
+            <ManualGameForm
+              initialTitle={term}
+              submitKey="Add to Backlog"
+              disabled={picking}
+              saving={saving}
+              inputIdPrefix="backlog"
+              onBack={() => {
+                setError("");
+                setManualBacklog(false);
+              }}
+              onSubmit={(customTitle, coverSource) => void addManualBacklog(customTitle, coverSource)}
+              onError={setError}
+            />
+            {error && <p className="error" role="alert" title={error}>{errorMessage(error)}</p>}
+          </>
+        ) : (
+          <>
+            <label className="field">
+              <span>{t("Search catalog")}</span>
+              <input
+                type="search"
+                value={search}
+                disabled={saving}
+                placeholder={t("Search any game (Steam, GOG, Consoles...)")}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  if (next.trim() !== term) {
+                    setResults(null);
+                    setSearchError("");
+                  }
+                  setError("");
+                  setSearch(next);
+                }}
+              />
+            </label>
+            {searchError ? (
+              <p className="error" role="alert" title={searchError}>{errorMessage(searchError)}</p>
+            ) : (
+              term.length >= 2 && (
+                results === null ? (
+                  <p role="status" className="muted">{t("Searching catalogs…")}</p>
+                ) : results.length === 0 ? (
+                  <p role="status" className="muted">{t("No games found.")}</p>
+                ) : (
+                  <CatalogResultList
+                    results={results}
+                    disabled={saving}
+                    className="backlog-results"
+                    onSelect={(match) => void addCatalogBacklog(match)}
+                  />
+                )
+              )
+            )}
+            {saving && <p role="status" className="muted">{t("Adding game…")}</p>}
+            {error && <p className="error" role="alert" title={error}>{errorMessage(error)}</p>}
+            <div className="manual-fallback-row">
+              <button
+                type="button"
+                className="manual-fallback-link"
+                disabled={locked}
+                onClick={() => {
+                  setError("");
+                  setManualBacklog(true);
+                }}
+              >
+                {t("Not listed? Add manually")}
+              </button>
+            </div>
+          </>
         )}
-        {saving && <p role="status" className="muted">{t("Adding game…")}</p>}
-        {error && <p className="error" role="alert" title={error}>{errorMessage(error)}</p>}
       </section> : <RomImport locked={locked} onBusy={setSaving} onImported={onRomsImported} />}
     </Modal>
   );

@@ -11,6 +11,7 @@ import type { ThemeSettings } from "./theme";
 
 type SavedSettings = {
   has_steam_api_key: boolean;
+  has_rawg_api_key: boolean;
   steam_id_64: string;
   custom_emulator_paths: string[];
 };
@@ -29,6 +30,8 @@ export function Settings({
   const [settings, setSettings] = useState<SavedSettings | null>(null);
   const [key, setKey] = useState("");
   const [removeKey, setRemoveKey] = useState(false);
+  const [rawgKey, setRawgKey] = useState("");
+  const [removeRawgKey, setRemoveRawgKey] = useState(false);
   const [steamId, setSteamId] = useState("");
   const [showSteamId, setShowSteamId] = useState(false);
   const [paths, setPaths] = useState("");
@@ -55,6 +58,7 @@ export function Settings({
       await invoke("save_integration_settings", {
         settings: {
           steam_api_key: removeKey ? "" : key.trim() || null,
+          rawg_api_key: removeRawgKey ? "" : rawgKey.trim() || null,
           steam_id_64: steamId,
           custom_emulator_paths: paths.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
         },
@@ -121,6 +125,25 @@ export function Settings({
               onClick={() => setShowSteamId(!showSteamId)}>{showSteamId ? t("Hide") : t("Show")}</button>
           </div>
         </div>
+        <label className="field">
+          <span>{t("RAWG API key (optional)")}</span>
+          <input type="password" autoComplete="off" disabled={!settings || removeRawgKey || saving}
+            placeholder={settings?.has_rawg_api_key ? t("A key is saved") : t("Optional")}
+            value={rawgKey} onChange={(event) => setRawgKey(event.target.value)} />
+        </label>
+        <p className="settings-note">
+          {t("Optional: unlocks 500,000+ cross-platform games in catalog search.")}
+          {" "}<a href="https://rawg.io/apidocs" onClick={(event) => {
+            event.preventDefault();
+            void invoke("open_rawg_api_key_page").catch((reason: unknown) => setError(errorText(reason)));
+          }}>{t("Get a free RAWG API key")}</a>
+        </p>
+        {settings?.has_rawg_api_key && (
+          <label className="settings-checkbox">
+            <input type="checkbox" checked={removeRawgKey} disabled={saving} onChange={(event) => setRemoveRawgKey(event.target.checked)} />
+            {t("Remove saved RAWG key")}
+          </label>
+        )}
         <label className="field">
           <span>{t("Custom emulator save folders")}</span>
           <textarea rows={3} value={paths} disabled={!settings || saving}

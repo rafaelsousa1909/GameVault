@@ -18,7 +18,7 @@ Your key is stored locally in the GameVault database and sent to Steam when sync
 
 ## Add a game you plan to play
 
-Open **Add Game → Add to Backlog (No EXE)**, type the game name, and choose a Steam result. GameVault adds it to the library while it fetches artwork. After installing it, open the game and choose **Link Executable** to enable launching and playtime tracking.
+Open **Add Game → Add to Backlog (No EXE)**, type the game name, and choose a result from Steam, GOG, or Wikipedia. Console games can also appear in search results. GameVault adds the selected game without requiring an executable. After installing it, open the game and choose **Link Executable** to enable launching and playtime tracking.
 
 ## Import emulator games and ROMs
 
@@ -37,7 +37,7 @@ Use **Launch** inside GameVault so the tracker can associate the emulator proces
 
 - **Settings → Appearance** offers preset themes, custom accent and background colours, a glow toggle, and a test achievement toast.
 - **Settings → General → Language / Idioma** changes the app, tray menu, and toast to **English** or **Português**.
-- **Settings → General → Discord Rich Presence** lets you enable activity sharing and enter an Application ID from the [Discord Developer Portal](https://discord.com/developers/applications).
+- **Settings → General → Discord Rich Presence** lets you enable activity sharing and optionally enter your own Application ID from the [Discord Developer Portal](https://discord.com/developers/applications).
 
 ## Export and restore a backup
 

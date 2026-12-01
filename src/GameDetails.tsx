@@ -1,12 +1,13 @@
 import { useI18n } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, type FormEvent } from "react";
+import { CatalogResultList, ManualGameForm } from "./CatalogSearch";
 import { Artwork, StatusOptions } from "./LibraryUi";
 import { AchievementProgress, GameAchievements, useGameAchievements } from "./GameAchievements";
 import { EditGame } from "./EditGame";
 import { LaunchButton } from "./LaunchButton";
 import {
-  chooseExecutable, errorText, playtime, sessionTime, type Game, type GameSession, type SteamMatch, type TrackingStatus,
+  chooseExecutable, errorText, playtime, sessionTime, type CatalogCandidate, type Game, type GameSession, type TrackingStatus,
 } from "./library";
 
 function formatDate(value: string, formatter: Intl.DateTimeFormat) {
@@ -33,8 +34,9 @@ export function GameDetails({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState<"search" | "metadata" | "status" | "delete" | "link" | null>(null);
   const [matching, setMatching] = useState(false);
+  const [manualMatch, setManualMatch] = useState(false);
   const [search, setSearch] = useState(game.title);
-  const [matches, setMatches] = useState<SteamMatch[] | null>(null);
+  const [matches, setMatches] = useState<CatalogCandidate[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const live = tracking?.game_id === game.id ? tracking : null;
   const historyVersion = live ? Math.floor(live.session_seconds / 60) : -1;
@@ -48,6 +50,7 @@ export function GameDetails({
     total: total + session.seconds,
     longest: Math.max(longest, session.seconds),
   }), { total: 0, longest: 0 });
+  const hasMetadata = game.steam_app_id !== null || Boolean(game.metadata_source) || game.cover_path !== null;
 
   useEffect(() => {
     document.getElementById("detail-back")?.focus({ preventScroll: true });
@@ -99,13 +102,37 @@ export function GameDetails({
     });
   }
 
-  function applyMatch(steamAppId: number) {
+  function refreshMetadata() {
     void runAction("metadata", async () => {
-      await invoke("apply_game_metadata", { gameId: game.id, steamAppId });
+      await invoke("refresh_game_metadata", { gameId: game.id });
+      await onChanged();
+      setNotice("Metadata updated.");
+    });
+  }
+
+  function applyCatalogMatch(candidate: CatalogCandidate) {
+    void runAction("metadata", async () => {
+      await invoke("apply_catalog_metadata", { gameId: game.id, candidate });
       await onChanged();
       setMatching(false);
+      setManualMatch(false);
       setMatches(null);
-      setNotice("Steam metadata updated.");
+      setNotice("Metadata updated.");
+    });
+  }
+
+  function applyManualMatch(customTitle: string, coverSource: string) {
+    void runAction("metadata", async () => {
+      await invoke("apply_manual_metadata", {
+        gameId: game.id,
+        title: customTitle,
+        coverSource: coverSource || null,
+      });
+      await onChanged();
+      setMatching(false);
+      setManualMatch(false);
+      setMatches(null);
+      setNotice("Metadata updated.");
     });
   }
 
@@ -114,7 +141,7 @@ export function GameDetails({
     if (!search.trim()) return;
     void runAction("search", async () => {
       setMatches(null);
-      setMatches(await invoke<SteamMatch[]>("search_metadata", { query: search }));
+      setMatches(await invoke<CatalogCandidate[]>("search_games_catalog", { query: search }));
     });
   }
 
@@ -164,7 +191,7 @@ export function GameDetails({
         <button type="button" aria-pressed={tab === "sessions"} onClick={() => setTab("sessions")}>{t("Sessions")}</button>
       </div>
       {tab === "achievements" && (
-        <div className="detail-body view-enter"><GameAchievements gameId={game.id} collection={collection} /></div>
+        <div className="detail-body view-enter"><GameAchievements gameId={game.id} game={game} collection={collection} /></div>
       )}
       {tab === "sessions" && <div className="detail-body view-enter">
         <section className="detail-section" aria-labelledby="sessions-title">
@@ -204,11 +231,12 @@ export function GameDetails({
             </ul>
           )}
           <p className={game.description ? "description" : "muted"}>
-            {game.description || t("No Steam description available.")}
+            {game.description || t("No description available.")}
           </p>
           <dl className="game-facts">
             {game.developer && <div><dt>{t("Developer")}</dt><dd>{game.developer}</dd></div>}
             {game.release_date && <div><dt>{t("Release date")}</dt><dd>{game.release_date}</dd></div>}
+            {game.metadata_source && <div><dt>{t("Metadata source")}</dt><dd>{text(game.metadata_source)}</dd></div>}
             {game.steam_app_id !== null && <div><dt>{t("Steam App ID")}</dt><dd>{game.steam_app_id}</dd></div>}
             <div className="game-executable">
               <dt>{t("Executable")}</dt>
@@ -240,43 +268,77 @@ export function GameDetails({
         </div>
         <div className="progress-actions">
             <button type="button" disabled={busy !== null} onClick={() => setEditing(true)}>{t("Edit Game")}</button>
-            <button type="button" disabled={busy !== null || game.steam_app_id === null}
-              onClick={() => { if (game.steam_app_id !== null) void applyMatch(game.steam_app_id); }}>
+            <button type="button" disabled={busy !== null} onClick={refreshMetadata}>
               {busy === "metadata" && !matching ? t("Refreshing…") : t("Refresh metadata")}
             </button>
             <button type="button" disabled={busy !== null} aria-expanded={matching} onClick={() => {
               if (!matching) {
                 setSearch(game.title);
                 setMatches(null);
+                setManualMatch(false);
               }
               setMatching(!matching);
               setError("");
             }}>
-              {game.steam_app_id === null ? t("Find match") : t("Change match")}
+              {hasMetadata ? t("Change match") : t("Find match")}
             </button>
         </div>
 
         {matching && (
-          <section className="match-panel" aria-label={t("Steam metadata match")}>
-            <form className="search-match" onSubmit={searchMatches}>
-              <input aria-label={t("Search Steam by title")} value={search} onChange={(event) => setSearch(event.target.value)} disabled={busy !== null} />
-              <button className="primary" disabled={busy !== null || !search.trim()}>{busy === "search" ? t("Searching…") : t("Search Steam")}</button>
-            </form>
-            {matches && (matches.length === 0 ? <p className="muted">{t("No Steam results for this title.")}</p> : (
-              <ul className="match-list">
-                {matches.map((match) => (
-                  <li key={match.steam_app_id}>
-                    <button className="match-result" type="button" disabled={busy !== null} onClick={() => applyMatch(match.steam_app_id)}>
-                      <span className="match-thumbnail">
-                        {match.tiny_image && <img src={match.tiny_image} loading="lazy" decoding="async" alt="" referrerPolicy="no-referrer" />}
-                      </span>
-                      <span>{match.title}<small>{t("App ID")} {match.steam_app_id}</small></span>
-                    </button>
-                  </li>
+          <section className="match-panel" aria-label={t("Metadata match")}>
+            {manualMatch ? (
+              <ManualGameForm
+                initialTitle={search.trim() || game.title}
+                submitKey="Apply manual details"
+                disabled={busy !== null && busy !== "metadata"}
+                saving={busy === "metadata"}
+                inputIdPrefix="detail"
+                onBack={() => {
+                  setError("");
+                  setManualMatch(false);
+                }}
+                onSubmit={(customTitle, coverSource) => applyManualMatch(customTitle, coverSource)}
+                onError={setError}
+              />
+            ) : (
+              <>
+                <form className="search-match" onSubmit={searchMatches}>
+                  <input
+                    aria-label={t("Search any game (Steam, GOG, Consoles...)")}
+                    placeholder={t("Search any game (Steam, GOG, Consoles...)")}
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    disabled={busy !== null}
+                  />
+                  <button className="primary" disabled={busy !== null || !search.trim()}>
+                    {busy === "search" ? t("Searching…") : t("Search")}
+                  </button>
+                </form>
+                {matches && (matches.length === 0 ? (
+                  <p className="muted">{t("No games found.")}</p>
+                ) : (
+                  <CatalogResultList
+                    results={matches}
+                    disabled={busy !== null}
+                    onSelect={(match) => applyCatalogMatch(match)}
+                  />
                 ))}
-              </ul>
-            ))}
-            {busy === "metadata" && <p className="muted" role="status">{t("Saving Steam metadata…")}</p>}
+                {busy === "metadata" && <p className="muted" role="status">{t("Saving metadata…")}</p>}
+                <div className="manual-fallback-row">
+                  <button
+                    type="button"
+                    className="manual-fallback-link"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setError("");
+                      setManualMatch(true);
+                    }}
+                  >
+                    {t("Not listed? Add manually")}
+                  </button>
+                </div>
+              </>
+            )}
           </section>
         )}
 

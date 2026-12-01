@@ -1,11 +1,18 @@
+pub(crate) mod non_steam;
+pub(crate) mod rpcs3;
+
 use crate::{
     commands::query,
-    db::{AchievementWrite, Database, Unlock},
+    db::{AchievementWrite, Database, IntegrationSettings, Unlock},
     emulator::EmulatorWatcher,
-    metadata::{read_body, save_artwork, steam_id, steam_url, MetadataService},
+    metadata::{
+        exact_match, normalized_title, read_body, save_artwork, steam_id, steam_url,
+        MetadataService,
+    },
     overlay::Overlay,
     tracker::Tracker,
 };
+use non_steam::TrophyClient;
 use reqwest::{redirect::Policy, Client, Url};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::{
@@ -23,6 +30,7 @@ const STEAM_API: &str = "https://api.steampowered.com/ISteamUserStats";
 pub(crate) struct AchievementEngine {
     cache: PathBuf,
     client: OnceLock<Client>,
+    trophies: TrophyClient,
     sync_slots: Semaphore,
     pub watcher: EmulatorWatcher,
 }
@@ -71,8 +79,13 @@ impl AchievementEngine {
             cache,
             watcher,
             client: OnceLock::new(),
+            trophies: TrophyClient::new(),
             sync_slots: Semaphore::new(2),
         }
+    }
+
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache
     }
 
     fn client(&self) -> Result<&Client, String> {
@@ -104,16 +117,33 @@ impl AchievementEngine {
     ) -> Result<usize, String> {
         let _game = metadata.lock_game(game_id).await;
         let reader = database.clone();
-        let (app_id, settings) =
-            query(move || Ok((reader.game_app_id(game_id)?, reader.integration_settings()?)))
-                .await?;
+        let ((title, app_id, metadata_source, metadata_id, exe_path, launch_args), settings) =
+            query(move || {
+                Ok((
+                    reader.game_achievement_context(game_id)?,
+                    reader.integration_settings()?,
+                ))
+            })
+            .await?;
+
         let Some(app_id) = app_id else {
-            return if automatic {
-                Ok(0)
-            } else {
-                Err("Link this game to Steam before syncing achievements.".into())
-            };
+            return self
+                .sync_non_steam(
+                    app,
+                    database,
+                    metadata,
+                    game_id,
+                    &title,
+                    metadata_source.as_deref(),
+                    metadata_id.as_deref(),
+                    exe_path.as_deref(),
+                    launch_args.as_deref(),
+                    &settings,
+                    since,
+                )
+                .await;
         };
+
         let Some(key) = settings.steam_api_key.as_deref() else {
             return if automatic {
                 Ok(0)
@@ -200,6 +230,8 @@ impl AchievementEngine {
                 icon_path: icon,
                 icon_gray_path: gray,
                 source: "steam",
+                grade: None,
+                rarity: None,
                 has_definition: true,
                 unlocked: earned.is_some(),
                 unlock_epoch: earned.flatten(),
@@ -214,16 +246,212 @@ impl AchievementEngine {
             writes.push(entry);
         }
         let count = writes.len();
-        if count > 0 {
+        if count > 0 || issues.is_empty() {
             let unlocks =
                 query(move || database.write_achievements(game_id, app_id, &writes, since)).await?;
             publish(app, Some(game_id), unlocks, since.is_some());
+            let _ = app.emit("game-metadata-updated", game_id);
         }
         if issues.is_empty() {
             Ok(count)
         } else {
             Err(issues.join(" "))
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn sync_non_steam(
+        &self,
+        app: &AppHandle,
+        database: Database,
+        metadata: &MetadataService,
+        game_id: i64,
+        title: &str,
+        metadata_source: Option<&str>,
+        metadata_id: Option<&str>,
+        exe_path: Option<&str>,
+        launch_args: Option<&str>,
+        settings: &IntegrationSettings,
+        since: Option<i64>,
+    ) -> Result<usize, String> {
+        let _slot = self
+            .sync_slots
+            .acquire()
+            .await
+            .map_err(|_| "Achievement sync is unavailable.")?;
+
+        let prefer_ps3 = rpcs3::is_rpcs3_configured(exe_path, launch_args);
+        let scan_title = title.to_owned();
+        let scan_exe = exe_path.map(str::to_owned);
+        let scan_args = launch_args.map(str::to_owned);
+        let scan_paths = settings.custom_emulator_paths.clone();
+        let scan_cache = self.cache.clone();
+
+        let (local_rpcs3, external_res) = tokio::join!(
+            query(move || Ok(rpcs3::scan_game_trophies(
+                &scan_title,
+                scan_exe.as_deref(),
+                scan_args.as_deref(),
+                &scan_paths,
+                &scan_cache,
+            ))),
+            self.trophies.fetch_for_game(
+                title,
+                prefer_ps3,
+                metadata_source,
+                metadata_id,
+                settings.rawg_api_key.as_deref(),
+            ),
+        );
+
+        let rpcs3_trophies = local_rpcs3.unwrap_or_default();
+        let mut external = external_res.unwrap_or_default();
+
+        // Optional fallback for PC/GOG/Wiki games when the user has a Steam API key configured.
+        if external.is_empty() && rpcs3_trophies.is_empty() {
+            if let Some(steam_key) = settings.steam_api_key.as_deref() {
+                if let Ok(candidates) = metadata.search(title).await {
+                    if let Some(matched_app_id) = exact_match(title, &candidates) {
+                        let app_str = matched_app_id.to_string();
+                        if let Ok(schema) = self
+                            .request::<SchemaResponse>(
+                                "GetSchemaForGame/v2/",
+                                &[
+                                    ("key", steam_key.trim()),
+                                    ("appid", app_str.as_str()),
+                                    ("l", "english"),
+                                ],
+                            )
+                            .await
+                        {
+                            for def in schema
+                                .game
+                                .stats
+                                .and_then(|s| s.achievements)
+                                .unwrap_or_default()
+                            {
+                                if !valid_api_name(&def.name) {
+                                    continue;
+                                }
+                                external.push(non_steam::ExternalAchievement {
+                                    api_name: format!("community:{}", def.name),
+                                    title: def
+                                        .title
+                                        .filter(|t| !t.trim().is_empty())
+                                        .unwrap_or_else(|| pretty_name(&def.name)),
+                                    description: def.description.filter(|d| !d.trim().is_empty()),
+                                    icon_url: def.icon,
+                                    grade: None,
+                                    rarity: None,
+                                    source: "community",
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let cached_icons = self
+            .trophies
+            .cache_icons(&self.cache, game_id, &external)
+            .await;
+
+        let mut writes = Vec::new();
+        if !external.is_empty() {
+            let mut rpcs3_by_api: HashMap<String, &rpcs3::Rpcs3Trophy> = rpcs3_trophies
+                .iter()
+                .map(|t| (format!("psn:{:03}", t.id), t))
+                .collect();
+            let rpcs3_by_title: HashMap<String, &rpcs3::Rpcs3Trophy> = rpcs3_trophies
+                .iter()
+                .map(|t| (normalized_title(&t.title), t))
+                .collect();
+
+            for (idx, ext) in external.into_iter().enumerate() {
+                let matched_rpcs3 = rpcs3_by_api
+                    .remove(&ext.api_name)
+                    .or_else(|| rpcs3_by_title.get(&normalized_title(&ext.title)).copied());
+                let local_unlocked = matched_rpcs3.is_some_and(|r| r.unlocked);
+                let local_epoch = matched_rpcs3.and_then(|r| r.unlock_epoch);
+                let icon_path = cached_icons.get(idx).cloned().flatten().or_else(|| {
+                    matched_rpcs3
+                        .and_then(|r| r.icon_file.as_ref())
+                        .map(|p| p.to_string_lossy().into_owned())
+                });
+                let grade = ext
+                    .grade
+                    .or_else(|| matched_rpcs3.and_then(|r| r.grade.clone()));
+
+                writes.push(AchievementWrite {
+                    api_name: ext.api_name,
+                    title: ext.title,
+                    description: ext.description,
+                    icon_path,
+                    icon_gray_path: None,
+                    source: if local_unlocked {
+                        "local_emu"
+                    } else {
+                        ext.source
+                    },
+                    grade,
+                    rarity: ext.rarity,
+                    has_definition: true,
+                    unlocked: local_unlocked,
+                    unlock_epoch: local_epoch,
+                });
+            }
+
+            // Include any DLC or extra RPCS3 trophies not present in the base web list.
+            for (_, extra) in rpcs3_by_api {
+                if writes
+                    .iter()
+                    .any(|w| normalized_title(&w.title) == normalized_title(&extra.title))
+                {
+                    continue;
+                }
+                writes.push(AchievementWrite {
+                    api_name: format!("psn:{:03}", extra.id),
+                    title: extra.title.clone(),
+                    description: extra.description.clone(),
+                    icon_path: extra
+                        .icon_file
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    icon_gray_path: None,
+                    source: if extra.unlocked { "local_emu" } else { "psn" },
+                    grade: extra.grade.clone(),
+                    rarity: None,
+                    has_definition: true,
+                    unlocked: extra.unlocked,
+                    unlock_epoch: extra.unlock_epoch,
+                });
+            }
+        } else {
+            for item in rpcs3_trophies {
+                writes.push(AchievementWrite {
+                    api_name: format!("psn:{:03}", item.id),
+                    title: item.title,
+                    description: item.description,
+                    icon_path: item.icon_file.map(|p| p.to_string_lossy().into_owned()),
+                    icon_gray_path: None,
+                    source: if item.unlocked { "local_emu" } else { "psn" },
+                    grade: item.grade,
+                    rarity: None,
+                    has_definition: true,
+                    unlocked: item.unlocked,
+                    unlock_epoch: item.unlock_epoch,
+                });
+            }
+        }
+
+        let count = writes.len();
+        let unlocks =
+            query(move || database.write_non_steam_achievements(game_id, &writes, since)).await?;
+        publish(app, Some(game_id), unlocks, since.is_some());
+        let _ = app.emit("game-metadata-updated", game_id);
+        let _ = app.emit("library-stats-changed", ());
+        Ok(count)
     }
 
     async fn request<T: DeserializeOwned>(
@@ -337,6 +565,8 @@ pub(crate) fn unlocked_entry(api_name: String, source: &'static str) -> Achievem
         icon_path: None,
         icon_gray_path: None,
         source,
+        grade: None,
+        rarity: None,
         has_definition: false,
         unlocked: true,
         unlock_epoch: None,
@@ -367,7 +597,7 @@ pub(crate) fn sync_after_exit(app: AppHandle, database: Database, game_id: i64, 
             .sync(&app, database, &metadata, game_id, Some(started), true)
             .await
         {
-            eprintln!("GameVault Steam achievement sync: {error}");
+            eprintln!("GameVault achievement sync: {error}");
         }
     });
 }

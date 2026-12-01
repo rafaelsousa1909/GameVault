@@ -1,8 +1,12 @@
+pub(crate) mod catalog;
+
+pub(crate) use catalog::{exact_catalog_match, CatalogCandidate};
 use reqwest::{redirect::Policy, Client, Response, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::Duration,
@@ -10,13 +14,18 @@ use std::{
 use tokio::sync::{Mutex, MutexGuard, Semaphore};
 
 const STEAM_STORE: &str = "https://store.steampowered.com";
-const ARTWORK_CDN: &str = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps";
-const MAX_ARTWORK_BYTES: usize = 16 * 1024 * 1024;
-const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const ARTWORK_CDN: &str =
+    "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps";
+pub(crate) const MAX_ARTWORK_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
+const USER_AGENT: &str = "GameVault/0.1 (Windows Desktop Library)";
 
 pub(crate) struct MetadataService {
-    artwork: PathBuf,
+    pub(super) artwork: PathBuf,
     client: OnceLock<Client>,
+    catalog_client: OnceLock<Client>,
+    no_redirect_client: OnceLock<Client>,
+    custom_image_client: OnceLock<Client>,
     requests: Semaphore,
     game_updates: [Mutex<()>; 16],
 }
@@ -29,7 +38,9 @@ pub(crate) struct Candidate {
 }
 
 pub(crate) struct GameMetadata {
-    pub steam_app_id: u32,
+    pub steam_app_id: Option<u32>,
+    pub metadata_source: Option<String>,
+    pub metadata_id: Option<String>,
     pub title: String,
     pub description: Option<String>,
     pub genres: Vec<String>,
@@ -37,6 +48,8 @@ pub(crate) struct GameMetadata {
     pub release_date: Option<String>,
     pub cover_path: Option<String>,
     pub banner_path: Option<String>,
+    pub cover_url: Option<String>,
+    pub banner_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,23 +74,23 @@ struct AppResponse {
 }
 
 #[derive(Deserialize)]
-struct AppDetails {
-    name: String,
-    short_description: Option<String>,
-    header_image: Option<String>,
-    genres: Option<Vec<Genre>>,
-    developers: Option<Vec<String>>,
-    release_date: Option<ReleaseDate>,
+pub(super) struct AppDetails {
+    pub name: String,
+    pub short_description: Option<String>,
+    pub header_image: Option<String>,
+    pub genres: Option<Vec<Genre>>,
+    pub developers: Option<Vec<String>>,
+    pub release_date: Option<ReleaseDate>,
 }
 
 #[derive(Deserialize)]
-struct Genre {
-    description: String,
+pub(super) struct Genre {
+    pub description: String,
 }
 
 #[derive(Deserialize)]
-struct ReleaseDate {
-    date: Option<String>,
+pub(super) struct ReleaseDate {
+    pub date: Option<String>,
 }
 
 impl MetadataService {
@@ -85,7 +98,10 @@ impl MetadataService {
         Self {
             artwork,
             client: OnceLock::new(),
-            requests: Semaphore::new(3),
+            catalog_client: OnceLock::new(),
+            no_redirect_client: OnceLock::new(),
+            custom_image_client: OnceLock::new(),
+            requests: Semaphore::new(6),
             game_updates: std::array::from_fn(|_| Mutex::new(())),
         }
     }
@@ -100,7 +116,7 @@ impl MetadataService {
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(12))
             .pool_idle_timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(1)
+            .pool_max_idle_per_host(2)
             .redirect(Policy::custom(|attempt| {
                 if attempt.previous().len() >= 4 || !steam_url(attempt.url()) {
                     attempt.error("Unexpected Steam redirect")
@@ -108,10 +124,76 @@ impl MetadataService {
                     attempt.follow()
                 }
             }))
-            .user_agent("GameVault/0.1")
+            .user_agent(USER_AGENT)
             .build()
             .map_err(|error| error.to_string())?;
         Ok(self.client.get_or_init(|| client))
+    }
+
+    pub(super) fn catalog_client(&self) -> Result<&Client, String> {
+        if let Some(client) = self.catalog_client.get() {
+            return Ok(client);
+        }
+        let client = Client::builder()
+            .tls_backend_native()
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(2)
+            .redirect(Policy::custom(|attempt| {
+                if attempt.previous().len() >= 4 || !trusted_catalog_url(attempt.url()) {
+                    attempt.error("Unexpected catalog redirect")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(self.catalog_client.get_or_init(|| client))
+    }
+
+    pub(super) fn no_redirect_client(&self) -> Result<&Client, String> {
+        if let Some(client) = self.no_redirect_client.get() {
+            return Ok(client);
+        }
+        let client = Client::builder()
+            .tls_backend_native()
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(1)
+            .redirect(Policy::none())
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(self.no_redirect_client.get_or_init(|| client))
+    }
+
+    pub(super) fn custom_image_client(&self) -> Result<&Client, String> {
+        if let Some(client) = self.custom_image_client.get() {
+            return Ok(client);
+        }
+        let client = Client::builder()
+            .tls_backend_native()
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(12))
+            .pool_idle_timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(1)
+            .redirect(Policy::custom(|attempt| {
+                if attempt.previous().len() >= 3 || !safe_public_https_url(attempt.url()) {
+                    attempt.error("Unexpected image redirect")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(self.custom_image_client.get_or_init(|| client))
     }
 
     pub async fn lock_game(&self, game_id: i64) -> MutexGuard<'_, ()> {
@@ -166,12 +248,7 @@ impl MetadataService {
                     .await
                     .ok()
                     .and_then(|details| details.release_date?.date)
-                    .and_then(|date| {
-                        date.split(|c: char| !c.is_ascii_digit())
-                            .find(|part| part.len() == 4)?
-                            .parse::<u16>()
-                            .ok()
-                    });
+                    .and_then(|date| extract_release_year(&date));
                 (app_id, year)
             });
         }
@@ -184,7 +261,7 @@ impl MetadataService {
         years
     }
 
-    async fn store_details(&self, app_id: u32) -> Result<AppDetails, String> {
+    pub(super) async fn store_details(&self, app_id: u32) -> Result<AppDetails, String> {
         let _slot = self
             .requests
             .acquire()
@@ -214,14 +291,24 @@ impl MetadataService {
             .map_err(|error| error.to_string())?;
         let title = nonempty(details.name).ok_or("Steam returned a game without a title.")?;
         let root = format!("{ARTWORK_CDN}/{app_id}");
-        let cover_url = format!("{root}/library_600x900_2x.jpg");
-        let banner_url = format!("{root}/library_hero.jpg");
+        let cover_2x = format!("{root}/library_600x900_2x.jpg");
+        let cover_1x = format!("{root}/library_600x900.jpg");
+        let header_default = format!("{root}/header.jpg");
+        let banner_hero = format!("{root}/library_hero.jpg");
+        let header = details
+            .header_image
+            .as_deref()
+            .unwrap_or(header_default.as_str());
+        let cover_urls = [cover_2x.as_str(), cover_1x.as_str(), header];
+        let banner_urls = [banner_hero.as_str(), header];
         let (cover, banner) = tokio::join!(
-            self.artwork_file(app_id, "cover", &cover_url, details.header_image.as_deref()),
-            self.artwork_file(app_id, "banner", &banner_url, None),
+            self.artwork_file(app_id, "cover", &cover_urls),
+            self.artwork_file(app_id, "banner", &banner_urls),
         );
         Ok(GameMetadata {
-            steam_app_id: app_id,
+            steam_app_id: Some(app_id),
+            metadata_source: Some("Steam".into()),
+            metadata_id: Some(app_id.to_string()),
             title,
             description: details.short_description.and_then(|description| {
                 nonempty(html_escape::decode_html_entities(&description).into_owned())
@@ -241,6 +328,8 @@ impl MetadataService {
                 .and_then(nonempty),
             cover_path: available_artwork(cover),
             banner_path: available_artwork(banner),
+            cover_url: Some(cover_1x),
+            banner_url: Some(header.to_owned()),
         })
     }
 
@@ -248,42 +337,41 @@ impl MetadataService {
         &self,
         app_id: u32,
         kind: &str,
-        url: &str,
-        fallback: Option<&str>,
+        urls: &[&str],
     ) -> Result<Option<String>, String> {
-        let path = self.artwork.join(format!("{app_id}_{kind}.jpg"));
-        if tokio::fs::metadata(&path)
-            .await
-            .is_ok_and(|file| file.is_file() && file.len() > 0)
-        {
-            return Ok(Some(path.to_string_lossy().into_owned()));
+        let stem = format!("{app_id}_{kind}");
+        if let Some(existing) = self.existing_artwork(&stem).await {
+            return Ok(Some(existing));
         }
         let client = self.client()?;
-        let mut response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        if response.status() == StatusCode::NOT_FOUND {
-            let Some(fallback) = fallback.and_then(trusted_url) else {
-                return Ok(None);
+        let mut chosen = None;
+        for raw in urls {
+            let Some(url) = trusted_url(raw) else {
+                continue;
             };
-            response = client
-                .get(fallback)
+            let response = client
+                .get(url)
                 .send()
                 .await
                 .map_err(|error| error.to_string())?;
+            if response.status() == StatusCode::NOT_FOUND {
+                continue;
+            }
+            chosen = Some(
+                response
+                    .error_for_status()
+                    .map_err(|error| error.to_string())?,
+            );
+            break;
         }
-        if response.status() == StatusCode::NOT_FOUND {
+        let Some(response) = chosen else {
             return Ok(None);
-        }
-        let response = response
-            .error_for_status()
-            .map_err(|error| error.to_string())?;
+        };
         let bytes = read_body(response, MAX_ARTWORK_BYTES).await?;
-        if !bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-            return Err("Steam artwork was not a JPEG image.".into());
-        }
+        let Some(ext) = detect_image_extension(&bytes) else {
+            return Err("Steam artwork was not a supported image.".into());
+        };
+        let path = self.artwork.join(format!("{stem}.{ext}"));
         tokio::task::spawn_blocking(move || {
             save_artwork(&path, &bytes).map_err(|error| error.to_string())?;
             Ok(Some(path.to_string_lossy().into_owned()))
@@ -320,11 +408,27 @@ pub(crate) fn exact_match(title: &str, candidates: &[Candidate]) -> Option<u32> 
     matches.next().is_none().then_some(id)
 }
 
+pub(crate) fn extract_release_year(text: &str) -> Option<u16> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|part| part.len() == 4)
+        .filter_map(|part| part.parse::<u16>().ok())
+        .find(|year| (1970..=2035).contains(year))
+}
+
+pub(crate) fn detect_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn steam_url(url: &Url) -> bool {
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
+    https_clean(url)
         && url.host_str().is_some_and(|host| {
             host == "store.steampowered.com"
                 || host.ends_with(".steamstatic.com")
@@ -332,11 +436,73 @@ pub(crate) fn steam_url(url: &Url) -> bool {
         })
 }
 
+pub(crate) fn trusted_catalog_url(url: &Url) -> bool {
+    steam_url(url)
+        || (https_clean(url)
+            && url.host_str().is_some_and(|host| {
+                host == "catalog.gog.com"
+                    || host == "api.gog.com"
+                    || host == "images.gog.com"
+                    || host.ends_with(".gog.com")
+                    || host.ends_with(".gog-statics.com")
+                    || host == "en.wikipedia.org"
+                    || host.ends_with(".wikipedia.org")
+                    || host == "upload.wikimedia.org"
+                    || host.ends_with(".wikimedia.org")
+                    || host == "api.rawg.io"
+                    || host == "media.rawg.io"
+            }))
+}
+
+pub(crate) fn safe_public_https_url(url: &Url) -> bool {
+    if !https_clean(url) {
+        return false;
+    }
+    let Some(raw_host) = url.host_str() else {
+        return false;
+    };
+    let bare = raw_host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            !v4.is_loopback()
+                && !v4.is_private()
+                && !v4.is_link_local()
+                && !v4.is_unspecified()
+                && !v4.is_broadcast()
+                && v4.octets()[0] != 0
+        }
+        Ok(IpAddr::V6(v6)) => {
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && (v6.segments()[0] & 0xfe00) != 0xfc00
+                && (v6.segments()[0] & 0xffc0) != 0xfe80
+                && v6
+                    .to_ipv4_mapped()
+                    .is_none_or(|v4| !v4.is_loopback() && !v4.is_private() && !v4.is_link_local())
+        }
+        Err(_) => {
+            let lower = bare.to_ascii_lowercase();
+            lower.contains('.')
+                && lower != "localhost"
+                && !lower.ends_with(".localhost")
+                && !lower.ends_with(".local")
+                && !lower.ends_with(".internal")
+        }
+    }
+}
+
+fn https_clean(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+}
+
 fn trusted_url(value: &str) -> Option<Url> {
     Url::parse(value).ok().filter(steam_url)
 }
 
-fn nonempty(value: String) -> Option<String> {
+pub(super) fn nonempty(value: String) -> Option<String> {
     let clean = value.trim();
     (!clean.is_empty()).then(|| clean.to_owned())
 }
@@ -355,12 +521,12 @@ pub(crate) async fn read_body(mut response: Response, limit: usize) -> Result<Ve
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
-        return Err("The Steam response exceeded the size limit.".into());
+        return Err("The response exceeded the size limit.".into());
     }
     let mut buffer = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
         if chunk.len() > limit - buffer.len() {
-            return Err("The Steam response exceeded the size limit.".into());
+            return Err("The response exceeded the size limit.".into());
         }
         buffer.extend_from_slice(&chunk);
     }
@@ -382,7 +548,7 @@ fn available_artwork(result: Result<Option<String>, String>) -> Option<String> {
     match result {
         Ok(path) => path,
         Err(error) => {
-            eprintln!("GameVault Steam artwork: {error}");
+            eprintln!("GameVault artwork: {error}");
             None
         }
     }
@@ -420,5 +586,35 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn validates_public_https_urls_and_image_headers() {
+        assert!(safe_public_https_url(
+            &Url::parse("https://images.gog-statics.com/cover.jpg").unwrap()
+        ));
+        assert!(!safe_public_https_url(
+            &Url::parse("http://images.gog-statics.com/cover.jpg").unwrap()
+        ));
+        assert!(!safe_public_https_url(
+            &Url::parse("https://127.0.0.1/cover.jpg").unwrap()
+        ));
+        assert!(!safe_public_https_url(
+            &Url::parse("https://192.168.1.10/cover.jpg").unwrap()
+        ));
+        assert!(!safe_public_https_url(
+            &Url::parse("https://localhost/cover.jpg").unwrap()
+        ));
+
+        assert_eq!(
+            detect_image_extension(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("jpg")
+        );
+        assert_eq!(detect_image_extension(b"\x89PNG\r\n\x1a\n00"), Some("png"));
+        assert_eq!(
+            detect_image_extension(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some("webp")
+        );
+        assert_eq!(detect_image_extension(b"<html>not an image"), None);
     }
 }

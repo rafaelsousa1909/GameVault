@@ -19,14 +19,14 @@
 
 See the [user guide](docs/USER_GUIDE.md) for first-run setup, SmartScreen, and integration help.
 
-## Features
+## Key Features
 
 - **Tray standby** destroys the main WebView when its window closes. The native tracker keeps running, and an achievement toast creates a temporary WebView only when needed.
 - **Playtime tracking** detects Win32 game processes, records sessions, and accounts for idle time and sleep. Stats include a 26-week heatmap, genre totals, and session averages.
-- **Library and Backlog** import Steam installations, save games without an executable, link executables later, and cache Steam artwork.
+- **Library and Backlog** search Steam, GOG, and Wikipedia, save games without an executable, link executables later, and cache artwork.
 - **ROM import** supports PCSX2, RPCS3, Dolphin, and Ryujinx. Launch tracked ROMs from GameVault for per-game attribution.
-- **Achievements** combine Steam sync, a local emulator achievement-file watcher, and GameVault milestones. Unlock notifications use a click-through overlay.
-- **Discord Rich Presence** shares the current game and session time after you configure a Discord Application ID.
+- **Achievements** combine Steam sync, non-Steam and PSN trophy lookup, a local emulator achievement-file watcher, and GameVault milestones. Unlock notifications use a click-through overlay.
+- **Discord Rich Presence** shares the current game, session time, and public game artwork.
 - **Live personalization** includes theme presets, custom colours, English, European Portuguese, and a first-run setup wizard.
 - **ZIP backup and restore** packages the local database and cached artwork. Restore saves a safety copy of the current database before replacing it.
 

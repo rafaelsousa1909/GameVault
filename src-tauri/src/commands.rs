@@ -4,7 +4,9 @@ use crate::{
     db::{
         Achievement, Database, Game, GameSession, IntegrationSettings, LibraryStats, ThemeSettings,
     },
-    metadata::{exact_match, steam_id, Candidate, MetadataService},
+    metadata::{
+        exact_catalog_match, exact_match, steam_id, Candidate, CatalogCandidate, MetadataService,
+    },
     overlay::Overlay,
     steam::{self, SteamGame},
     tracker::{Tracker, TrackingStatus},
@@ -34,6 +36,7 @@ pub(crate) async fn add_game(
     app: AppHandle,
     database: State<'_, Database>,
     metadata: State<'_, Arc<MetadataService>>,
+    engine: State<'_, Arc<AchievementEngine>>,
     title: String,
     exe_path: String,
     status: String,
@@ -41,16 +44,30 @@ pub(crate) async fn add_game(
 ) -> Result<i64, String> {
     let database = database.inner().clone();
     let metadata = metadata.inner().clone();
+    let engine = engine.inner().clone();
     let lookup_title = title.clone();
     let app_id = steam_app_id.map(steam_id).transpose()?;
     let writer = database.clone();
     let game_id = query(move || writer.add_game(&title, &exe_path, &status, app_id)).await?;
     on_game_added(&app, &database, game_id, app_id.is_some()).await;
     tauri::async_runtime::spawn(async move {
-        if let Err(error) =
-            enrich_game(&app, database, &metadata, game_id, &lookup_title, app_id).await
+        if let Err(error) = enrich_game(
+            &app,
+            database.clone(),
+            &metadata,
+            game_id,
+            &lookup_title,
+            app_id,
+        )
+        .await
         {
-            eprintln!("GameVault Steam metadata: {error}");
+            eprintln!("GameVault metadata: {error}");
+        }
+        if let Err(error) = engine
+            .sync(&app, database, &metadata, game_id, None, true)
+            .await
+        {
+            eprintln!("GameVault achievements: {error}");
         }
     });
     Ok(game_id)
@@ -87,6 +104,7 @@ pub(crate) async fn import_roms(
     app: AppHandle,
     database: State<'_, Database>,
     metadata: State<'_, Arc<MetadataService>>,
+    engine: State<'_, Arc<AchievementEngine>>,
     emulator: crate::roms::Emulator,
     executable: String,
     folder: String,
@@ -94,6 +112,7 @@ pub(crate) async fn import_roms(
     library_only(&window)?;
     let database = database.inner().clone();
     let metadata = metadata.inner().clone();
+    let engine = engine.inner().clone();
     let writer = database.clone();
     let imported = query(move || {
         let roms = crate::roms::scan(emulator, Path::new(&executable), Path::new(&folder))?;
@@ -118,6 +137,12 @@ pub(crate) async fn import_roms(
                     enrich_game(&app, database.clone(), &metadata, id, &title, None).await
                 {
                     eprintln!("GameVault ROM metadata: {error}");
+                }
+                if let Err(error) = engine
+                    .sync(&app, database.clone(), &metadata, id, None, true)
+                    .await
+                {
+                    eprintln!("GameVault ROM achievements: {error}");
                 }
             }
         });
@@ -165,22 +190,125 @@ pub(crate) async fn add_backlog_game(
     Ok(game_id)
 }
 
+#[tauri::command]
+pub(crate) async fn add_catalog_backlog_game(
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    engine: State<'_, Arc<AchievementEngine>>,
+    candidate: CatalogCandidate,
+) -> Result<i64, String> {
+    let database = database.inner().clone();
+    let metadata = metadata.inner().clone();
+    let engine = engine.inner().clone();
+    let steam_linked = candidate.steam_app_id.is_some();
+    let writer = database.clone();
+    let initial = candidate.clone();
+    let game_id = query(move || writer.add_catalog_backlog_entry(&initial)).await?;
+    on_game_added(&app, &database, game_id, steam_linked).await;
+    tauri::async_runtime::spawn(async move {
+        let key_reader = database.clone();
+        let rawg_key = query(move || key_reader.rawg_api_key())
+            .await
+            .ok()
+            .flatten();
+        match metadata
+            .resolve_catalog_metadata(&candidate, rawg_key.as_deref())
+            .await
+        {
+            Ok(details) => {
+                let _update = metadata.lock_game(game_id).await;
+                let saver = database.clone();
+                if query(move || saver.apply_metadata(game_id, &details, true))
+                    .await
+                    .unwrap_or(false)
+                {
+                    let _ = app.emit("game-metadata-updated", game_id);
+                    app.state::<Arc<AchievementEngine>>().watcher.refresh();
+                }
+            }
+            Err(error) => eprintln!("GameVault catalog metadata: {error}"),
+        }
+        if let Err(error) = engine
+            .sync(&app, database, &metadata, game_id, None, true)
+            .await
+        {
+            eprintln!("GameVault achievements: {error}");
+        }
+    });
+    Ok(game_id)
+}
+
+#[tauri::command]
+pub(crate) async fn add_manual_backlog_game(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    engine: State<'_, Arc<AchievementEngine>>,
+    title: String,
+    cover_source: Option<String>,
+) -> Result<i64, String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    let metadata = metadata.inner().clone();
+    let engine = engine.inner().clone();
+    let checker = database.clone();
+    let checked_title = title.clone();
+    query(move || checker.can_insert_backlog_game(&checked_title, None)).await?;
+    let (cover_path, cover_url) = match cover_source {
+        Some(source) if !source.trim().is_empty() => metadata.import_custom_cover(&source).await?,
+        _ => (None, None),
+    };
+    let writer = database.clone();
+    let game_id = query(move || {
+        writer.add_manual_backlog_entry(&title, cover_path.as_deref(), cover_url.as_deref())
+    })
+    .await?;
+    on_game_added(&app, &database, game_id, false).await;
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = engine
+            .sync(&app, database, &metadata, game_id, None, true)
+            .await
+        {
+            eprintln!("GameVault achievements: {error}");
+        }
+    });
+    Ok(game_id)
+}
+
 async fn enrich_game(
     app: &AppHandle,
     database: Database,
-    metadata: &MetadataService,
+    metadata: &Arc<MetadataService>,
     game_id: i64,
     title: &str,
     known_id: Option<u32>,
 ) -> Result<(), String> {
-    let target_id = match known_id {
-        Some(id) => id,
+    let details = match known_id {
+        Some(id) => metadata.details(id).await?,
         None => {
-            let candidates = metadata.search(title).await?;
-            let Some(id) = exact_match(title, &candidates) else {
-                return Ok(());
-            };
-            id
+            let steam_match = metadata
+                .search(title)
+                .await
+                .ok()
+                .and_then(|candidates| exact_match(title, &candidates));
+            if let Some(id) = steam_match {
+                metadata.details(id).await?
+            } else {
+                let reader = database.clone();
+                let rawg_key = query(move || reader.rawg_api_key()).await.ok().flatten();
+                let candidates = metadata
+                    .clone()
+                    .search_catalog(title, rawg_key.as_deref())
+                    .await?;
+                let Some(matched) = exact_catalog_match(title, &candidates).cloned() else {
+                    return Ok(());
+                };
+                metadata
+                    .resolve_catalog_metadata(&matched, rawg_key.as_deref())
+                    .await?
+            }
         }
     };
     let _update = metadata.lock_game(game_id).await;
@@ -190,12 +318,27 @@ async fn enrich_game(
     if !query(move || reader.matches_metadata_target(game_id, expected, &original_title)).await? {
         return Ok(());
     }
-    let details = metadata.details(target_id).await?;
     if query(move || database.save_metadata(game_id, &details, expected)).await? {
         let _ = app.emit("game-metadata-updated", game_id);
         app.state::<Arc<AchievementEngine>>().watcher.refresh();
+        app.state::<crate::discord::Presence>().refresh();
     }
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn search_games_catalog(
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    query: String,
+) -> Result<Vec<CatalogCandidate>, String> {
+    let reader = database.inner().clone();
+    let rawg_key = self::query(move || reader.rawg_api_key()).await?;
+    metadata
+        .inner()
+        .clone()
+        .search_catalog(&query, rawg_key.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -243,6 +386,140 @@ pub(crate) async fn apply_game_metadata(
     }
     let _ = app.emit("game-metadata-updated", game_id);
     app.state::<Arc<AchievementEngine>>().watcher.refresh();
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn apply_catalog_metadata(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    engine: State<'_, Arc<AchievementEngine>>,
+    game_id: i64,
+    candidate: CatalogCandidate,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    let metadata = metadata.inner().clone();
+    let engine = engine.inner().clone();
+    let key_reader = database.clone();
+    let rawg_key = query(move || key_reader.rawg_api_key()).await?;
+    let details = metadata
+        .resolve_catalog_metadata(&candidate, rawg_key.as_deref())
+        .await?;
+    let _update = metadata.lock_game(game_id).await;
+    let saver = database.clone();
+    if !query(move || saver.apply_metadata(game_id, &details, false)).await? {
+        return Err("This game is no longer in your library.".into());
+    }
+    drop(_update);
+    let _ = app.emit("game-metadata-updated", game_id);
+    let _ = app.emit("library-stats-changed", ());
+    engine.watcher.refresh();
+    app.state::<crate::discord::Presence>().refresh();
+    let sync_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = engine
+            .sync(&sync_app, database, &metadata, game_id, None, true)
+            .await
+        {
+            eprintln!("GameVault achievements: {error}");
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn apply_manual_metadata(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    game_id: i64,
+    title: String,
+    cover_source: Option<String>,
+) -> Result<(), String> {
+    library_only(&window)?;
+    if title.trim().is_empty() {
+        return Err("Enter a game title.".into());
+    }
+    let (cover_path, cover_url) = match cover_source {
+        Some(source) if !source.trim().is_empty() => metadata.import_custom_cover(&source).await?,
+        _ => (None, None),
+    };
+    let _update = metadata.lock_game(game_id).await;
+    let database = database.inner().clone();
+    query(move || {
+        database.apply_manual_metadata(game_id, &title, cover_path.as_deref(), cover_url.as_deref())
+    })
+    .await?;
+    let _ = app.emit("game-metadata-updated", game_id);
+    let _ = app.emit("library-stats-changed", ());
+    app.state::<crate::discord::Presence>().refresh();
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn refresh_game_metadata(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    engine: State<'_, Arc<AchievementEngine>>,
+    game_id: i64,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    let metadata = metadata.inner().clone();
+    let reader = database.clone();
+    let ((title, app_id, source, source_id), rawg_key) =
+        query(move || Ok((reader.game_refresh_target(game_id)?, reader.rawg_api_key()?))).await?;
+    let details = if let Some(id) = app_id {
+        metadata.details(steam_id(id)?).await?
+    } else {
+        let candidates = metadata
+            .clone()
+            .search_catalog(&title, rawg_key.as_deref())
+            .await?;
+        let chosen = source
+            .as_deref()
+            .and_then(|src| {
+                candidates.iter().find(|c| {
+                    c.source.as_str() == src
+                        && source_id
+                            .as_deref()
+                            .is_none_or(|sid| sid.is_empty() || c.source_id == sid)
+                })
+            })
+            .or_else(|| exact_catalog_match(&title, &candidates))
+            .or_else(|| candidates.first())
+            .cloned()
+            .ok_or_else(|| "No games found.".to_owned())?;
+        metadata
+            .resolve_catalog_metadata(&chosen, rawg_key.as_deref())
+            .await?
+    };
+    let _update = metadata.lock_game(game_id).await;
+    let saver = database.clone();
+    if !query(move || saver.apply_metadata(game_id, &details, true)).await? {
+        return Err("This game is no longer in your library.".into());
+    }
+    drop(_update);
+    let _ = app.emit("game-metadata-updated", game_id);
+    let _ = app.emit("library-stats-changed", ());
+    let engine = engine.inner().clone();
+    engine.watcher.refresh();
+    app.state::<crate::discord::Presence>().refresh();
+    let sync_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = engine
+            .sync(&sync_app, database, &metadata, game_id, None, true)
+            .await
+        {
+            eprintln!("GameVault achievements: {error}");
+        }
+    });
     Ok(())
 }
 
@@ -408,6 +685,30 @@ pub(crate) async fn sync_game_achievements(
 }
 
 #[tauri::command]
+pub(crate) async fn set_achievement_unlocked(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    achievement_id: i64,
+    unlocked: bool,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    let (game_id, toast_unlock) =
+        query(move || database.set_achievement_unlocked(achievement_id, unlocked)).await?;
+    achievements::publish(
+        &app,
+        Some(game_id),
+        toast_unlock.into_iter().collect(),
+        true,
+    );
+    let _ = app.emit("game-metadata-updated", game_id);
+    let _ = app.emit("library-stats-changed", ());
+    app.state::<crate::discord::Presence>().refresh();
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) async fn get_integration_settings(
     window: WebviewWindow,
     database: State<'_, Database>,
@@ -428,7 +729,13 @@ pub(crate) async fn save_integration_settings(
     let (key, steam_id) =
         steam_credentials(settings.steam_api_key.as_deref(), &settings.steam_id_64)?;
     let (key, steam_id) = (key.map(str::to_owned), steam_id.to_owned());
+    let rawg_key = api_key_value(
+        settings.rawg_api_key.as_deref(),
+        "Enter a valid RAWG API key.",
+    )?
+    .map(str::to_owned);
     settings.steam_api_key = key;
+    settings.rawg_api_key = rawg_key;
     settings.steam_id_64 = steam_id;
     settings.custom_emulator_paths = settings
         .custom_emulator_paths
@@ -453,11 +760,19 @@ fn steam_credentials<'a>(
     if !id.is_empty() && !id.parse::<u64>().is_ok_and(|value| value > 0) {
         return Err("Enter a numeric SteamID64.".into());
     }
+    let key = api_key_value(key, "Enter a valid Steam Web API key.")?;
+    Ok((key, id))
+}
+
+fn api_key_value<'a>(
+    key: Option<&'a str>,
+    message: &'static str,
+) -> Result<Option<&'a str>, String> {
     let key = key.map(str::trim);
     if key.is_some_and(|key| key.len() > 256 || key.chars().any(char::is_control)) {
-        return Err("Enter a valid Steam Web API key.".into());
+        return Err(message.into());
     }
-    Ok((key, id))
+    Ok(key)
 }
 
 #[tauri::command]
@@ -503,6 +818,14 @@ pub(crate) fn open_steam_api_key_page(window: WebviewWindow, app: AppHandle) -> 
     app.opener()
         .open_url("https://steamcommunity.com/dev/apikey", None::<&str>)
         .map_err(|_| "Could not open the Steam API key page.".into())
+}
+
+#[tauri::command]
+pub(crate) fn open_rawg_api_key_page(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    library_only(&window)?;
+    app.opener()
+        .open_url("https://rawg.io/apidocs", None::<&str>)
+        .map_err(|_| "Could not open the RAWG API page.".into())
 }
 
 #[tauri::command]

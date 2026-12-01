@@ -1,4 +1,4 @@
-use crate::metadata::GameMetadata;
+use crate::metadata::{CatalogCandidate, GameMetadata};
 mod achievements;
 pub(crate) mod archive;
 mod backlog;
@@ -40,6 +40,8 @@ pub(crate) struct Game {
     last_played: Option<String>,
     created_at: String,
     steam_app_id: Option<i64>,
+    metadata_source: Option<String>,
+    achievements_checked: bool,
     description: Option<String>,
     genres: Vec<String>,
     developer: Option<String>,
@@ -112,6 +114,94 @@ impl Database {
         self.insert_game(title, None, "Backlog", Some(steam_app_id))
     }
 
+    pub fn can_insert_backlog_game(
+        &self,
+        title: &str,
+        steam_app_id: Option<u32>,
+    ) -> Result<(), String> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Enter a game title.".into());
+        }
+        let connection = self.connection()?;
+        let exists = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM games
+                 WHERE (?1 IS NOT NULL AND steam_app_id = ?1)
+                    OR (?1 IS NULL AND exe_path IS NULL AND steam_app_id IS NULL AND title = ?2 COLLATE NOCASE))",
+                params![steam_app_id, title],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if exists {
+            return Err("This game is already in your library.".into());
+        }
+        Ok(())
+    }
+
+    pub fn add_catalog_backlog_entry(&self, candidate: &CatalogCandidate) -> Result<i64, String> {
+        let title = candidate.title.trim();
+        if title.is_empty() {
+            return Err("Enter a game title.".into());
+        }
+        self.can_insert_backlog_game(title, candidate.steam_app_id)?;
+        let genres = (!candidate.genres.is_empty())
+            .then(|| serde_json::to_string(&candidate.genres))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let release_date = candidate
+            .release_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| candidate.release_year.map(|year| year.to_string()));
+        let connection = self.connection()?;
+        connection
+            .execute(
+                "INSERT INTO games (
+                    title, exe_name, exe_path, status, steam_app_id,
+                    metadata_source, metadata_id, description, genres, developer, release_date,
+                    cover_url, banner_url, created_at
+                 ) VALUES (?1, '', NULL, 'Backlog', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![
+                    title,
+                    candidate.steam_app_id,
+                    candidate.source.as_str(),
+                    candidate.source_id,
+                    candidate.description,
+                    genres,
+                    candidate.developer,
+                    release_date,
+                    candidate.cover_url,
+                    candidate.banner_url,
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        self.catalog_revision.fetch_add(1, Ordering::Release);
+        Ok(connection.last_insert_rowid())
+    }
+
+    pub fn add_manual_backlog_entry(
+        &self,
+        title: &str,
+        cover_path: Option<&str>,
+        cover_url: Option<&str>,
+    ) -> Result<i64, String> {
+        let title = title.trim();
+        self.can_insert_backlog_game(title, None)?;
+        let connection = self.connection()?;
+        connection
+            .execute(
+                "INSERT INTO games (title, exe_name, exe_path, cover_path, cover_url, status, metadata_source, created_at)
+                 VALUES (?1, '', NULL, ?2, ?3, 'Backlog', 'Manual', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![title, cover_path, cover_url],
+            )
+            .map_err(|error| error.to_string())?;
+        self.catalog_revision.fetch_add(1, Ordering::Release);
+        Ok(connection.last_insert_rowid())
+    }
+
     fn insert_game(
         &self,
         title: &str,
@@ -130,19 +220,22 @@ impl Database {
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM games
                  WHERE (launch_args IS NULL AND replace(exe_path, '/', char(92)) = replace(?1, '/', char(92)) COLLATE NOCASE)
-                    OR (?2 IS NOT NULL AND steam_app_id = ?2))",
-                params![path, steam_app_id],
+                    OR (?2 IS NOT NULL AND steam_app_id = ?2)
+                    OR (?1 IS NULL AND ?2 IS NULL AND exe_path IS NULL AND steam_app_id IS NULL AND title = ?3 COLLATE NOCASE))",
+                params![path, steam_app_id, title],
                 |row| row.get::<_, bool>(0),
             )
             .map_err(|error| error.to_string())?;
         if already_exists {
             return Err("This game is already in your library.".into());
         }
+        let source = steam_app_id.map(|_| "Steam");
+        let source_id = steam_app_id.map(|id| id.to_string());
         connection
             .execute(
-                "INSERT INTO games (title, exe_name, exe_path, status, steam_app_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                params![title, name, path, status, steam_app_id],
+                "INSERT INTO games (title, exe_name, exe_path, status, steam_app_id, metadata_source, metadata_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![title, name, path, status, steam_app_id, source, source_id],
             )
             .map_err(|error| {
                 if error.sqlite_error().is_some_and(|code| {
@@ -229,7 +322,9 @@ impl Database {
                         COALESCE(status, 'Playing'), COALESCE(total_seconds, 0), last_played,
                         created_at, steam_app_id, description, genres, developer, release_date,
                         (SELECT COUNT(*) FROM achievements WHERE game_id = games.id AND unlocked = 1),
-                        (SELECT COUNT(*) FROM achievements WHERE game_id = games.id)
+                        (SELECT COUNT(*) FROM achievements WHERE game_id = games.id),
+                        COALESCE(metadata_source, CASE WHEN steam_app_id IS NOT NULL THEN 'Steam' END),
+                        COALESCE(achievements_checked, 0) <> 0
                  FROM games ORDER BY last_played DESC, created_at DESC, id DESC",
             )
             .map_err(|error| error.to_string())?;
@@ -249,6 +344,8 @@ impl Database {
                     last_played: row.get(8)?,
                     created_at: row.get(9)?,
                     steam_app_id: row.get(10)?,
+                    metadata_source: row.get(17)?,
+                    achievements_checked: row.get(18)?,
                     description: row.get(11)?,
                     genres: row
                         .get::<_, Option<String>>(12)?
@@ -360,6 +457,71 @@ impl Database {
         ).map_err(|error| error.to_string())
     }
 
+    pub fn game_achievement_context(
+        &self,
+        game_id: i64,
+    ) -> Result<
+        (
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+        String,
+    > {
+        self.connection()?
+            .query_row(
+                "SELECT title, steam_app_id, metadata_source, metadata_id, exe_path, launch_args
+                 FROM games WHERE id = ?1",
+                [game_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "This game is no longer in your library.".into())
+    }
+
+    pub fn game_refresh_target(
+        &self,
+        game_id: i64,
+    ) -> Result<(String, Option<i64>, Option<String>, Option<String>), String> {
+        self.connection()?
+            .query_row(
+                "SELECT title, steam_app_id, metadata_source, metadata_id FROM games WHERE id = ?1",
+                [game_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "This game is no longer in your library.".into())
+    }
+
+    pub fn discord_game_artwork(
+        &self,
+        game_id: i64,
+    ) -> Result<(Option<String>, Option<String>, Option<i64>), String> {
+        self.connection()?
+            .query_row(
+                "SELECT cover_url, banner_url, steam_app_id FROM games WHERE id = ?1",
+                [game_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "This game is no longer in your library.".into())
+    }
+
     pub fn save_metadata(
         &self,
         game_id: i64,
@@ -374,9 +536,13 @@ impl Database {
         let changed = connection
             .execute(
                 "UPDATE games
-                 SET steam_app_id = ?2, title = CASE WHEN steam_app_id IS ?2 THEN title ELSE ?3 END,
+                 SET steam_app_id = ?2,
+                     metadata_source = COALESCE(?11, metadata_source),
+                     metadata_id = COALESCE(?12, metadata_id),
+                     title = CASE WHEN ?2 IS NOT NULL AND steam_app_id IS ?2 THEN title ELSE ?3 END,
                      description = ?4, genres = ?5,
-                     developer = ?6, release_date = ?7, cover_path = ?8, banner_path = ?9
+                     developer = ?6, release_date = ?7, cover_path = ?8, banner_path = ?9,
+                     cover_url = COALESCE(?13, cover_url), banner_url = COALESCE(?14, banner_url)
                  WHERE id = ?1 AND steam_app_id IS ?10",
                 params![
                     game_id,
@@ -389,6 +555,10 @@ impl Database {
                     metadata.cover_path,
                     metadata.banner_path,
                     expected_app_id,
+                    metadata.metadata_source,
+                    metadata.metadata_id,
+                    metadata.cover_url,
+                    metadata.banner_url,
                 ],
             )
             .map_err(|error| error.to_string())?;
@@ -396,6 +566,97 @@ impl Database {
             self.catalog_revision.fetch_add(1, Ordering::Release);
         }
         Ok(changed != 0)
+    }
+
+    pub fn apply_metadata(
+        &self,
+        game_id: i64,
+        metadata: &GameMetadata,
+        preserve_title: bool,
+    ) -> Result<bool, String> {
+        let genres = (!metadata.genres.is_empty())
+            .then(|| serde_json::to_string(&metadata.genres))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let connection = self.connection()?;
+        if !preserve_title {
+            let _ = connection.execute(
+                "DELETE FROM achievements
+                 WHERE game_id = ?1 AND source IN ('steam', 'psn', 'community') AND unlocked = 0",
+                [game_id],
+            );
+        }
+        let changed = connection
+            .execute(
+                "UPDATE games
+                 SET steam_app_id = ?2,
+                     metadata_source = ?3,
+                     metadata_id = ?4,
+                     title = CASE WHEN ?5 THEN title ELSE ?6 END,
+                     description = ?7,
+                     genres = ?8,
+                     developer = ?9,
+                     release_date = ?10,
+                     cover_path = CASE WHEN ?5 THEN COALESCE(?11, cover_path) ELSE ?11 END,
+                     banner_path = CASE WHEN ?5 THEN COALESCE(?12, banner_path) ELSE ?12 END,
+                     cover_url = CASE WHEN ?5 THEN COALESCE(?13, cover_url) ELSE ?13 END,
+                     banner_url = CASE WHEN ?5 THEN COALESCE(?14, banner_url) ELSE ?14 END,
+                     achievements_checked = CASE WHEN ?5 THEN achievements_checked ELSE 0 END
+                 WHERE id = ?1",
+                params![
+                    game_id,
+                    metadata.steam_app_id,
+                    metadata.metadata_source,
+                    metadata.metadata_id,
+                    preserve_title,
+                    metadata.title,
+                    metadata.description,
+                    genres,
+                    metadata.developer,
+                    metadata.release_date,
+                    metadata.cover_path,
+                    metadata.banner_path,
+                    metadata.cover_url,
+                    metadata.banner_url,
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed != 0 {
+            self.catalog_revision.fetch_add(1, Ordering::Release);
+        }
+        Ok(changed != 0)
+    }
+
+    pub fn apply_manual_metadata(
+        &self,
+        game_id: i64,
+        title: &str,
+        cover_path: Option<&str>,
+        cover_url: Option<&str>,
+    ) -> Result<(), String> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Enter a game title.".into());
+        }
+        let connection = self.connection()?;
+        let changed = connection
+            .execute(
+                "UPDATE games
+                 SET title = ?2,
+                     cover_path = COALESCE(?3, cover_path),
+                     banner_path = CASE WHEN ?3 IS NOT NULL THEN ?3 ELSE banner_path END,
+                     cover_url = CASE WHEN ?3 IS NOT NULL THEN ?4 ELSE cover_url END,
+                     banner_url = CASE WHEN ?3 IS NOT NULL THEN ?4 ELSE banner_url END,
+                     metadata_source = 'Manual'
+                 WHERE id = ?1",
+                params![game_id, title, cover_path, cover_url],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed == 0 {
+            return Err("This game is no longer in your library.".into());
+        }
+        self.catalog_revision.fetch_add(1, Ordering::Release);
+        Ok(())
     }
 
     pub fn update_game_status(&self, game_id: i64, status: &str) -> Result<(), String> {
@@ -543,6 +804,11 @@ fn migrate_games(connection: &mut Connection) -> rusqlite::Result<()> {
         ("genres", "TEXT"),
         ("developer", "TEXT"),
         ("release_date", "TEXT"),
+        ("metadata_source", "TEXT"),
+        ("metadata_id", "TEXT"),
+        ("achievements_checked", "INTEGER NOT NULL DEFAULT 0"),
+        ("cover_url", "TEXT"),
+        ("banner_url", "TEXT"),
     ] {
         if !existing.contains(column) {
             transaction
@@ -633,7 +899,9 @@ mod tests {
         migrated.update_game_status(9, "Dropped").unwrap();
         assert!(migrated.update_game_status(9, "Invalid").is_err());
         let details = GameMetadata {
-            steam_app_id: 620,
+            steam_app_id: Some(620),
+            metadata_source: Some("Steam".into()),
+            metadata_id: Some("620".into()),
             title: "Portal 2".into(),
             description: Some("A puzzle game".into()),
             genres: vec!["Action".into(), "Adventure".into()],
@@ -641,6 +909,8 @@ mod tests {
             release_date: Some("2011".into()),
             cover_path: Some("cover.jpg".into()),
             banner_path: Some("banner.jpg".into()),
+            cover_url: Some("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/620/library_600x900.jpg".into()),
+            banner_url: Some("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/620/header.jpg".into()),
         };
         assert!(migrated.save_metadata(9, &details, None).unwrap());
         assert!(!migrated.save_metadata(9, &details, None).unwrap());
@@ -711,5 +981,79 @@ mod tests {
         database.delete_game(game_id).unwrap();
         assert!(database.game_sessions(game_id).unwrap().is_empty());
         assert!(database.start_session(game_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn catalog_backlog_manual_entries_and_rawg_key_round_trip() {
+        let database = Database::open_file(Path::new(":memory:")).unwrap();
+        let gog_candidate = CatalogCandidate {
+            id: "gog:1207658924".into(),
+            source: crate::metadata::catalog::CatalogSource::GOG,
+            source_id: "1207658924".into(),
+            title: "Diablo + Hellfire".into(),
+            release_year: Some(1996),
+            release_date: Some("1996-12-31".into()),
+            developer: Some("Blizzard Entertainment".into()),
+            description: Some("Classic ARPG".into()),
+            genres: vec!["RPG".into(), "Action".into()],
+            platforms: vec!["PC".into()],
+            cover_url: None,
+            banner_url: None,
+            thumbnail_url: None,
+            steam_app_id: None,
+        };
+        let gog_id = database.add_catalog_backlog_entry(&gog_candidate).unwrap();
+        assert!(database.add_catalog_backlog_entry(&gog_candidate).is_err());
+
+        let manual_id = database
+            .add_manual_backlog_entry("Bloodborne", Some("manual_cover.jpg"), None)
+            .unwrap();
+        assert!(database
+            .add_manual_backlog_entry("bloodborne", None, None)
+            .is_err());
+
+        let games = database.games().unwrap();
+        let gog_game = games.iter().find(|g| g.id == gog_id).unwrap();
+        assert_eq!(gog_game.status, "Backlog");
+        assert_eq!(gog_game.exe_path, None);
+        assert_eq!(gog_game.metadata_source.as_deref(), Some("GOG"));
+        assert_eq!(
+            gog_game.developer.as_deref(),
+            Some("Blizzard Entertainment")
+        );
+
+        let manual_game = games.iter().find(|g| g.id == manual_id).unwrap();
+        assert_eq!(manual_game.status, "Backlog");
+        assert_eq!(manual_game.cover_path.as_deref(), Some("manual_cover.jpg"));
+        assert_eq!(manual_game.metadata_source.as_deref(), Some("Manual"));
+
+        database
+            .apply_manual_metadata(gog_id, "Diablo (GOG)", Some("custom.png"), None)
+            .unwrap();
+        let updated = database
+            .games()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.id == gog_id)
+            .unwrap();
+        assert_eq!(updated.title, "Diablo (GOG)");
+        assert_eq!(updated.cover_path.as_deref(), Some("custom.png"));
+
+        assert_eq!(database.rawg_api_key().unwrap(), None);
+        database
+            .save_integration_settings(&IntegrationSettings {
+                rawg_api_key: Some("rawg-secret-123".into()),
+                ..IntegrationSettings::default()
+            })
+            .unwrap();
+        assert_eq!(
+            database.rawg_api_key().unwrap().as_deref(),
+            Some("rawg-secret-123")
+        );
+        let saved_settings = database.integration_settings().unwrap();
+        assert!(saved_settings.has_rawg_api_key);
+        assert!(!serde_json::to_string(&saved_settings)
+            .unwrap()
+            .contains("rawg-secret-123"));
     }
 }

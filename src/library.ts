@@ -15,10 +15,31 @@ export type Game = {
   status: string;
   total_seconds: number;
   steam_app_id: number | null;
+  metadata_source?: string | null;
+  achievements_checked?: boolean;
   description: string | null;
   genres: string[];
   developer: string | null;
   release_date: string | null;
+};
+
+export type CatalogSource = "Steam" | "GOG" | "RAWG" | "Wiki";
+
+export type CatalogCandidate = {
+  id: string;
+  source: CatalogSource;
+  source_id: string;
+  title: string;
+  release_year: number | null;
+  release_date: string | null;
+  developer: string | null;
+  description: string | null;
+  genres: string[];
+  platforms: string[];
+  cover_url: string | null;
+  banner_url: string | null;
+  thumbnail_url: string | null;
+  steam_app_id: number | null;
 };
 
 export type TrackingStatus = {
@@ -69,5 +90,15 @@ export function chooseExecutable(defaultPath?: string) {
     multiple: false,
     directory: false,
     defaultPath,
+  });
+}
+
+export function chooseCoverImage() {
+  const t = currentTranslator();
+  return open({
+    title: t("Choose a cover image"),
+    filters: [{ name: t("Image files"), extensions: ["jpg", "jpeg", "png", "webp"] }],
+    multiple: false,
+    directory: false,
   });
 }

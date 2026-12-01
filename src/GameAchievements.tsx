@@ -2,7 +2,7 @@ import { useI18n } from "./i18n";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorText } from "./library";
+import { errorText, type Game } from "./library";
 
 export type Achievement = {
   id: number;
@@ -13,59 +13,95 @@ export type Achievement = {
   icon_path: string | null;
   icon_gray_path: string | null;
   source: string;
+  grade?: string | null;
+  rarity?: string | null;
   unlocked: boolean;
   unlocked_at: string | null;
 };
 
 const filters = ["All", "Unlocked", "Locked"] as const;
 const sourceNames: Record<string, string> = {
-  steam: "Steam", local_emu: "Local emulator", milestone: "GameVault", custom: "Custom",
+  steam: "Steam",
+  psn: "PSN",
+  community: "Community",
+  local_emu: "Local emulator",
+  milestone: "GameVault",
+  custom: "Custom",
 };
+
+function resolveIconSrc(path: string) {
+  return path.startsWith("https://") ? path : convertFileSrc(path);
+}
 
 export function AchievementIcon({ path, locked = false }: { path?: string | null; locked?: boolean }) {
   const [failedPath, setFailedPath] = useState<string | null>(null);
   return (
     <span className="achievement-icon" data-locked={locked} aria-hidden="true">
       {path && path !== failedPath
-        ? <img src={convertFileSrc(path)} alt="" decoding="async" onError={() => setFailedPath(path)} />
+        ? <img src={resolveIconSrc(path)} alt="" decoding="async" referrerPolicy="no-referrer" onError={() => setFailedPath(path)} />
         : <span className="achievement-glyph">◇</span>}
     </span>
   );
 }
 
 export function AchievementCard({
-  achievement, progress,
+  achievement, progress, busy = false, onToggleUnlocked,
 }: {
   achievement: Achievement;
   progress?: { value: number; target: number; unit: string };
+  busy?: boolean;
+  onToggleUnlocked?: (achievement: Achievement) => void;
 }) {
   const { t, text, locale } = useI18n();
   const isMilestone = achievement.source === "milestone";
+  const canToggle = Boolean(
+    onToggleUnlocked &&
+    achievement.game_id !== null &&
+    achievement.source !== "steam" &&
+    achievement.source !== "milestone",
+  );
   const title = isMilestone ? text(achievement.title) : achievement.title;
   const rawDate = achievement.unlocked_at;
   const date = rawDate ? new Date(rawDate) : null;
   const icon = achievement.unlocked
     ? achievement.icon_path
     : achievement.icon_gray_path ?? achievement.icon_path;
+
   return (
-    <li className="achievement-card">
+    <li className="achievement-card" data-unlocked={achievement.unlocked}>
       <AchievementIcon path={icon} locked={!achievement.unlocked} />
       <div className="achievement-copy">
         <div className="achievement-heading">
           <strong>{title}</strong>
           <span className="achievement-source">{text(sourceNames[achievement.source] ?? achievement.source)}</span>
+          {achievement.grade && (
+            <span className="trophy-grade" data-grade={achievement.grade}>{text(achievement.grade)}</span>
+          )}
+          {achievement.rarity && <span className="trophy-rarity">{achievement.rarity}</span>}
         </div>
         {achievement.description && <p>{isMilestone ? text(achievement.description) : achievement.description}</p>}
-        {achievement.unlocked
-          ? rawDate && date && !Number.isNaN(date.valueOf())
-            ? <time dateTime={rawDate}>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(date)}</time>
-            : <span className="achievement-date">{t("Unlocked")}</span>
-          : progress ? (
-            <div className="milestone-progress">
-              <span>{progress.value} / {progress.target} {text(progress.unit)}</span>
-              <progress value={progress.value} max={progress.target} aria-label={t("{title} progress", { title })} />
-            </div>
-          ) : <span className="achievement-date">{t("Locked")}</span>}
+        <div className="achievement-footer">
+          {achievement.unlocked
+            ? rawDate && date && !Number.isNaN(date.valueOf())
+              ? <time dateTime={rawDate}>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(date)}</time>
+              : <span className="achievement-date">{t("Unlocked")}</span>
+            : progress ? (
+              <div className="milestone-progress">
+                <span>{progress.value} / {progress.target} {text(progress.unit)}</span>
+                <progress value={progress.value} max={progress.target} aria-label={t("{title} progress", { title })} />
+              </div>
+            ) : <span className="achievement-date">{t("Locked")}</span>}
+          {canToggle && (
+            <button
+              type="button"
+              className={achievement.unlocked ? "achievement-toggle unlocked" : "achievement-toggle"}
+              disabled={busy}
+              onClick={() => onToggleUnlocked?.(achievement)}
+            >
+              {achievement.unlocked ? t("Lock again") : t("Mark as unlocked")}
+            </button>
+          )}
+        </div>
       </div>
     </li>
   );
@@ -119,17 +155,45 @@ export function AchievementProgress({ unlocked, total }: { unlocked: number; tot
 }
 
 export function GameAchievements({
-  gameId, collection,
+  gameId, game, collection,
 }: {
   gameId: number;
+  game?: Game;
   collection: ReturnType<typeof useGameAchievements>;
 }) {
   const { t, errorMessage, text } = useI18n();
   const { achievements, loadError, refresh } = collection;
   const [filter, setFilter] = useState<(typeof filters)[number]>("All");
   const [syncing, setSyncing] = useState(false);
+  const [togglingId, setTogglingId] = useState<number | null>(null);
   const [syncError, setSyncError] = useState("");
   const [notice, setNotice] = useState("");
+  const autoCheckedRef = useRef<number | null>(null);
+  const isSteam = Boolean(game && game.steam_app_id !== null);
+
+  const gameEntries = achievements?.filter((item) => item.game_id === gameId) ?? [];
+  const hasExternalEntries = gameEntries.some((item) => item.source !== "milestone");
+
+  useEffect(() => {
+    if (!game || game.steam_app_id !== null || game.achievements_checked || !achievements || hasExternalEntries) {
+      return;
+    }
+    if (autoCheckedRef.current === gameId) return;
+    autoCheckedRef.current = gameId;
+    let active = true;
+    setSyncing(true);
+    void invoke<number>("sync_game_achievements", { gameId })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) {
+          void refresh();
+          setSyncing(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [achievements, game, gameId, hasExternalEntries, refresh]);
 
   async function sync() {
     setSyncing(true);
@@ -137,7 +201,11 @@ export function GameAchievements({
     setNotice("");
     try {
       const count = await invoke<number>("sync_game_achievements", { gameId });
-      setNotice(count > 0 ? "Steam achievements synced." : "Steam returned no achievements for this game.");
+      if (isSteam) {
+        setNotice(count > 0 ? "Steam achievements synced." : "Steam returned no achievements for this game.");
+      } else {
+        setNotice(count > 0 ? "Achievements synced." : "No official achievements found for this game.");
+      }
     } catch (reason) {
       setSyncError(errorText(reason));
     } finally {
@@ -146,12 +214,37 @@ export function GameAchievements({
     }
   }
 
-  const gameEntries = achievements?.filter((item) => item.game_id === gameId) ?? [];
+  async function toggleUnlocked(item: Achievement) {
+    if (togglingId !== null) return;
+    setTogglingId(item.id);
+    setSyncError("");
+    setNotice("");
+    try {
+      await invoke("set_achievement_unlocked", {
+        achievementId: item.id,
+        unlocked: !item.unlocked,
+      });
+      await refresh();
+    } catch (reason) {
+      setSyncError(errorText(reason));
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
   const unlocked = gameEntries.filter((item) => item.unlocked).length;
   const visible = achievements?.filter((item) =>
     filter === "All" || (filter === "Unlocked" ? item.unlocked : !item.unlocked)) ?? [];
   const gameVisible = visible.filter((item) => item.game_id === gameId);
   const globalVisible = visible.filter((item) => item.game_id === null);
+  const showUnavailableBanner = Boolean(
+    achievements &&
+    !syncing &&
+    game &&
+    game.steam_app_id === null &&
+    (game.achievements_checked || autoCheckedRef.current === gameId) &&
+    !hasExternalEntries,
+  );
 
   return (
     <section className="achievements-panel" aria-label={t("Achievements")}>
@@ -166,12 +259,25 @@ export function GameAchievements({
         </div>
         <button type="button" onClick={() => void sync()} disabled={syncing}>{syncing ? t("Syncing…") : t("Sync Achievements")}</button>
       </div>
+      {showUnavailableBanner && (
+        <div className="achievement-info-banner" role="status">
+          <strong>{t("Official achievements are not yet available for this title")}</strong>
+          <span>{t("GameVault's built-in playtime milestones remain active below.")}</span>
+        </div>
+      )}
       {(loadError || syncError) && <p className="error" role="alert" title={loadError || syncError}>{errorMessage(loadError || syncError)}</p>}
       {notice && <p className="muted" role="status">{text(notice)}</p>}
       {!achievements && !loadError && <p className="muted" role="status">{t("Loading achievements…")}</p>}
       {achievements && visible.length === 0 && <p className="muted">{t("No achievements match this filter.")}</p>}
       {gameVisible.length > 0 && <ul className="achievement-list">
-        {gameVisible.map((item) => <AchievementCard key={item.id} achievement={item} />)}
+        {gameVisible.map((item) => (
+          <AchievementCard
+            key={item.id}
+            achievement={item}
+            busy={syncing || togglingId === item.id}
+            onToggleUnlocked={(target) => void toggleUnlocked(target)}
+          />
+        ))}
       </ul>}
       {globalVisible.length > 0 && (
         <section className="global-achievements" aria-labelledby="global-achievements-title">

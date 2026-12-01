@@ -44,6 +44,10 @@ pub(crate) struct IntegrationSettings {
     pub has_steam_api_key: bool,
     #[serde(default, skip_serializing)]
     pub steam_api_key: Option<String>,
+    #[serde(default, skip_deserializing)]
+    pub has_rawg_api_key: bool,
+    #[serde(default, skip_serializing)]
+    pub rawg_api_key: Option<String>,
     pub steam_id_64: String,
     pub custom_emulator_paths: Vec<String>,
 }
@@ -58,6 +62,8 @@ pub(crate) struct Achievement {
     icon_path: Option<String>,
     icon_gray_path: Option<String>,
     source: String,
+    grade: Option<String>,
+    rarity: Option<String>,
     unlocked: bool,
     unlocked_at: Option<String>,
 }
@@ -69,6 +75,8 @@ pub(crate) struct AchievementWrite {
     pub icon_path: Option<String>,
     pub icon_gray_path: Option<String>,
     pub source: &'static str,
+    pub grade: Option<String>,
+    pub rarity: Option<String>,
     pub has_definition: bool,
     pub unlocked: bool,
     pub unlock_epoch: Option<i64>,
@@ -100,6 +108,8 @@ pub(super) fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
         ("icon_path", "TEXT"),
         ("icon_gray_path", "TEXT"),
         ("source", "TEXT NOT NULL DEFAULT 'custom'"),
+        ("grade", "TEXT"),
+        ("rarity", "TEXT"),
         ("unlocked", "INTEGER NOT NULL DEFAULT 0"),
         ("unlocked_at", "TEXT"),
     ] {
@@ -143,7 +153,7 @@ impl Database {
         let mut query = connection
             .prepare_cached(
                 "SELECT key, CAST(value AS TEXT) FROM settings
-             WHERE key IN ('steam_api_key', 'steam_id_64', 'custom_emulator_paths')",
+             WHERE key IN ('steam_api_key', 'rawg_api_key', 'steam_id_64', 'custom_emulator_paths')",
             )
             .map_err(|error| error.to_string())?;
         let mut rows = query.query([]).map_err(|error| error.to_string())?;
@@ -155,6 +165,10 @@ impl Database {
                 "steam_api_key" if !value.trim().is_empty() => {
                     settings.has_steam_api_key = true;
                     settings.steam_api_key = Some(value);
+                }
+                "rawg_api_key" if !value.trim().is_empty() => {
+                    settings.has_rawg_api_key = true;
+                    settings.rawg_api_key = Some(value);
                 }
                 "steam_id_64" => settings.steam_id_64 = value,
                 "custom_emulator_paths" => {
@@ -174,6 +188,22 @@ impl Database {
         Ok(settings)
     }
 
+    pub fn rawg_api_key(&self) -> Result<Option<String>, String> {
+        let value: Option<String> = self
+            .connection()?
+            .query_row(
+                "SELECT CAST(value AS TEXT) FROM settings WHERE key = 'rawg_api_key'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .flatten();
+        Ok(value
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty()))
+    }
+
     pub fn save_integration_settings(&self, settings: &IntegrationSettings) -> Result<(), String> {
         let mut connection = self.connection()?;
         let transaction = connection
@@ -183,6 +213,7 @@ impl Database {
             .map_err(|error| error.to_string())?;
         for (key, value) in [
             ("steam_api_key", settings.steam_api_key.as_deref()),
+            ("rawg_api_key", settings.rawg_api_key.as_deref()),
             ("steam_id_64", Some(settings.steam_id_64.as_str())),
             ("custom_emulator_paths", Some(paths.as_str())),
         ] {
@@ -201,6 +232,24 @@ impl Database {
             .map_err(|error| error.to_string())?;
         let rows = query
             .query_map([app_id], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn non_steam_emulator_games(
+        &self,
+    ) -> Result<Vec<(i64, String, Option<String>, Option<String>)>, String> {
+        let connection = self.connection()?;
+        let mut query = connection
+            .prepare_cached(
+                "SELECT id, title, exe_path, launch_args FROM games WHERE steam_app_id IS NULL",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
             .map_err(|error| error.to_string())?;
         rows.collect::<Result<_, _>>()
             .map_err(|error| error.to_string())
@@ -253,8 +302,119 @@ impl Database {
                 }
             }
         }
+        transaction
+            .execute(
+                "UPDATE games SET achievements_checked = 1 WHERE id = ?1",
+                [game_id],
+            )
+            .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(unlocks)
+    }
+
+    pub fn write_non_steam_achievements(
+        &self,
+        game_id: i64,
+        entries: &[AchievementWrite],
+        notify_since: Option<i64>,
+    ) -> Result<Vec<Unlock>, String> {
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        let title: Option<String> = transaction
+            .query_row(
+                "SELECT title FROM games WHERE id = ?1 AND steam_app_id IS NULL",
+                [game_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let Some(title) = title else {
+            return Ok(Vec::new());
+        };
+        let mut unlocks = Vec::new();
+        for entry in entries {
+            if let Some(unlock) = write_entry(&transaction, Some(game_id), &title, entry)
+                .map_err(|error| error.to_string())?
+            {
+                if notify_since
+                    .is_none_or(|since| entry.unlock_epoch.is_some_and(|epoch| epoch >= since))
+                {
+                    unlocks.push(unlock);
+                }
+            }
+        }
+        transaction
+            .execute(
+                "UPDATE games SET achievements_checked = 1 WHERE id = ?1",
+                [game_id],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok(unlocks)
+    }
+
+    pub fn set_achievement_unlocked(
+        &self,
+        achievement_id: i64,
+        unlocked: bool,
+    ) -> Result<(i64, Option<Unlock>), String> {
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        let row: Option<(Option<i64>, String, String, Option<String>, bool)> = transaction
+            .query_row(
+                "SELECT a.game_id, a.source, a.title, a.icon_path, a.unlocked
+                 FROM achievements AS a WHERE a.id = ?1",
+                [achievement_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let Some((Some(game_id), source, ach_title, icon_path, was_unlocked)) = row else {
+            return Err("This achievement could not be found.".into());
+        };
+        if source == "steam" {
+            return Err("Steam achievements are managed through Steam sync.".into());
+        }
+        let game_title: String = transaction
+            .query_row("SELECT title FROM games WHERE id = ?1", [game_id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "This game is no longer in your library.".to_owned())?;
+
+        let toast_unlock = if unlocked {
+            transaction
+                .execute(
+                    "UPDATE achievements
+                     SET unlocked = 1,
+                         unlocked_at = COALESCE(unlocked_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                     WHERE id = ?1",
+                    [achievement_id],
+                )
+                .map_err(|error| error.to_string())?;
+            (!was_unlocked).then_some(Unlock {
+                game_id: Some(game_id),
+                game_title,
+                title: ach_title,
+                icon_path,
+                is_milestone: source == "milestone",
+            })
+        } else {
+            transaction
+                .execute(
+                    "UPDATE achievements SET unlocked = 0, unlocked_at = NULL WHERE id = ?1",
+                    [achievement_id],
+                )
+                .map_err(|error| error.to_string())?;
+            None
+        };
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok((game_id, toast_unlock))
     }
 
     pub fn game_milestones(
@@ -325,9 +485,12 @@ pub(super) fn achievement_rows(
     game_id: Option<i64>,
 ) -> rusqlite::Result<Vec<Achievement>> {
     let mut query = connection.prepare_cached(
-        "SELECT id, game_id, api_name, title, description, icon_path, icon_gray_path, source, unlocked, unlocked_at
+        "SELECT id, game_id, api_name, title, description, icon_path, icon_gray_path, source, grade, rarity, unlocked, unlocked_at
          FROM achievements WHERE game_id = ?1 OR game_id IS NULL
-         ORDER BY unlocked DESC, title COLLATE NOCASE, id",
+         ORDER BY unlocked DESC,
+                  CASE WHEN source = 'milestone' THEN 1 ELSE 0 END,
+                  CASE WHEN source = 'psn' THEN id END,
+                  title COLLATE NOCASE, id",
     )?;
     let rows = query.query_map([game_id], |row| {
         Ok(Achievement {
@@ -339,8 +502,10 @@ pub(super) fn achievement_rows(
             icon_path: row.get(5)?,
             icon_gray_path: row.get(6)?,
             source: row.get(7)?,
-            unlocked: row.get(8)?,
-            unlocked_at: row.get(9)?,
+            grade: row.get(8)?,
+            rarity: row.get(9)?,
+            unlocked: row.get(10)?,
+            unlocked_at: row.get(11)?,
         })
     })?;
     rows.collect()
@@ -361,6 +526,8 @@ fn write_rules(
             icon_path: None,
             icon_gray_path: None,
             source: "milestone",
+            grade: None,
+            rarity: None,
             has_definition: false,
             unlocked,
             unlock_epoch: None,
@@ -377,15 +544,26 @@ fn write_entry(
     entry: &AchievementWrite,
 ) -> rusqlite::Result<Option<Unlock>> {
     transaction.prepare_cached(
-        "INSERT INTO achievements(game_id, api_name, title, description, icon_path, icon_gray_path, source)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING"
-    )?.execute(params![game_id, entry.api_name, entry.title, entry.description, entry.icon_path, entry.icon_gray_path, entry.source])?;
+        "INSERT INTO achievements(game_id, api_name, title, description, icon_path, icon_gray_path, source, grade, rarity)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT DO NOTHING"
+    )?.execute(params![
+        game_id,
+        entry.api_name,
+        entry.title,
+        entry.description,
+        entry.icon_path,
+        entry.icon_gray_path,
+        entry.source,
+        entry.grade,
+        entry.rarity,
+    ])?;
     if entry.has_definition {
         transaction
             .prepare_cached(
                 "UPDATE achievements SET title = ?3, description = COALESCE(?4, description),
                  icon_path = COALESCE(?5, icon_path), icon_gray_path = COALESCE(?6, icon_gray_path),
-                 source = CASE WHEN unlocked = 0 THEN 'steam' ELSE source END
+                 source = CASE WHEN unlocked = 0 THEN ?7 ELSE source END,
+                 grade = COALESCE(?8, grade), rarity = COALESCE(?9, rarity)
              WHERE game_id IS ?1 AND api_name = ?2",
             )?
             .execute(params![
@@ -394,7 +572,10 @@ fn write_entry(
                 entry.title,
                 entry.description,
                 entry.icon_path,
-                entry.icon_gray_path
+                entry.icon_gray_path,
+                entry.source,
+                entry.grade,
+                entry.rarity,
             ])?;
     }
     if !entry.unlocked {
@@ -463,6 +644,8 @@ mod tests {
             icon_path: Some("first.jpg".into()),
             icon_gray_path: None,
             source: "steam",
+            grade: None,
+            rarity: None,
             has_definition: true,
             unlocked: true,
             unlock_epoch: Some(1_700_000_000),
@@ -503,5 +686,95 @@ mod tests {
         assert!(night);
         assert_eq!(global[0].title, "Night Owl");
         assert!(db.library_milestones(true).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn non_steam_trophies_persist_grades_and_support_manual_unlock_toggle() {
+        let db = Database::open_file(std::path::Path::new(":memory:")).unwrap();
+        let game_id = db
+            .add_manual_backlog_entry("Uncharted: Drake's Fortune", None, None)
+            .unwrap();
+        db.game_milestones(game_id, 0).unwrap();
+
+        let psn_entries = [
+            AchievementWrite {
+                api_name: "psn:000".into(),
+                title: "Platinum".into(),
+                description: Some("Earn all trophies".into()),
+                icon_path: Some("plat.png".into()),
+                icon_gray_path: None,
+                source: "psn",
+                grade: Some("Platinum".into()),
+                rarity: Some("Ultra Rare · 3.3%".into()),
+                has_definition: true,
+                unlocked: false,
+                unlock_epoch: None,
+            },
+            AchievementWrite {
+                api_name: "psn:001".into(),
+                title: "First Treasure".into(),
+                description: Some("Find one treasure".into()),
+                icon_path: Some("first.png".into()),
+                icon_gray_path: None,
+                source: "psn",
+                grade: Some("Bronze".into()),
+                rarity: Some("Common · 72%".into()),
+                has_definition: true,
+                unlocked: false,
+                unlock_epoch: None,
+            },
+        ];
+        assert!(db
+            .write_non_steam_achievements(game_id, &psn_entries, None)
+            .unwrap()
+            .is_empty());
+
+        let rows = db.achievements(game_id).unwrap();
+        assert_eq!(rows[0].title, "Platinum");
+        assert_eq!(rows[0].grade.as_deref(), Some("Platinum"));
+        assert_eq!(rows[0].rarity.as_deref(), Some("Ultra Rare · 3.3%"));
+        assert_eq!(rows[1].title, "First Treasure");
+        assert!(!rows[1].unlocked);
+
+        let (returned_game, unlock) = db.set_achievement_unlocked(rows[1].id, true).unwrap();
+        assert_eq!(returned_game, game_id);
+        assert_eq!(unlock.unwrap().title, "First Treasure");
+
+        let after_unlock = db.achievements(game_id).unwrap();
+        let first = after_unlock.iter().find(|a| a.id == rows[1].id).unwrap();
+        assert!(first.unlocked);
+        assert!(first.unlocked_at.is_some());
+
+        // Re-locking clears unlocked_at without emitting a toast unlock.
+        let (_, relock_toast) = db.set_achievement_unlocked(rows[1].id, false).unwrap();
+        assert!(relock_toast.is_none());
+        let after_relock = db.achievements(game_id).unwrap();
+        let relocked = after_relock.iter().find(|a| a.id == rows[1].id).unwrap();
+        assert!(!relocked.unlocked);
+        assert!(relocked.unlocked_at.is_none());
+
+        // Steam achievements cannot be manually toggled.
+        let steam_game = db.add_backlog_game("Portal 2", 620).unwrap();
+        db.write_achievements(
+            steam_game,
+            620,
+            &[AchievementWrite {
+                api_name: "ACH_1".into(),
+                title: "Steam Trophy".into(),
+                description: None,
+                icon_path: None,
+                icon_gray_path: None,
+                source: "steam",
+                grade: None,
+                rarity: None,
+                has_definition: true,
+                unlocked: false,
+                unlock_epoch: None,
+            }],
+            None,
+        )
+        .unwrap();
+        let steam_ach = db.achievements(steam_game).unwrap().remove(0);
+        assert!(db.set_achievement_unlocked(steam_ach.id, true).is_err());
     }
 }

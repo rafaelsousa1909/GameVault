@@ -44,8 +44,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' asset: http://asset.localhost https://asset.localhost https://*.steamstatic.com https://steamcdn-a.akamaihd.net",
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost https://*.steamstatic.com https://steamcdn-a.akamaihd.net",
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' asset: http://asset.localhost https://asset.localhost https://*.steamstatic.com https://steamcdn-a.akamaihd.net https://*.gog-statics.com https://images.gog.com https://upload.wikimedia.org https://media.rawg.io https://np.sentl.com https://psntrophyleaders.com https://i.psnprofiles.com",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost https://*.steamstatic.com https://steamcdn-a.akamaihd.net https://*.gog-statics.com https://images.gog.com https://upload.wikimedia.org https://media.rawg.io https://np.sentl.com https://psntrophyleaders.com https://i.psnprofiles.com",
       "assetProtocol": {
         "enable": true,
         "scope": ["$LOCALDATA/GameVault/cache/**"]

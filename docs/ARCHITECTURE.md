@@ -7,8 +7,8 @@ GameVault targets Windows x64. Rust and Tauri v2 own application lifecycle, stor
 | `src-tauri/src/lib.rs`, `tray.rs`, `autostart.rs` | Native startup, single-instance routing, tray commands, Windows sign-in, and session flushing on quit |
 | `tracker.rs`, `roms.rs` | Win32 process detection, foreground and inactivity checks, sessions, ROM scanning and process attribution |
 | `db.rs`, `schema.sql`, `db/` | SQLite schema, migrations, queries, preference storage, statistics, and validated ZIP export and restore |
-| `steam.rs`, `metadata.rs` | Steam library discovery, Store search, metadata, and artwork caching |
-| `achievements.rs`, `emulator.rs`, `overlay.rs` | Steam schema and player sync, native filesystem notifications, milestone events, and toast queue |
+| `steam.rs`, `metadata.rs`, `metadata/catalog.rs` | Steam library discovery, Steam, GOG and Wikipedia search, metadata, and artwork caching |
+| `achievements.rs`, `achievements/non_steam.rs`, `emulator.rs`, `overlay.rs` | Steam and non-Steam achievement lookup, PSN trophies, native filesystem notifications, milestones, and toast queue |
 | `discord.rs` | Background Discord IPC activity updates and clearing |
 | `commands.rs` | Typed Tauri command boundary and application orchestration |
 | `src/` | Library, Stats, settings, onboarding, achievement toast, and English and European Portuguese strings |
