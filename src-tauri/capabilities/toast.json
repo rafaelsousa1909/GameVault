@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "toast",
+  "description": "Refresh the toast theme when appearance settings are saved.",
+  "windows": ["toast"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

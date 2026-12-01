@@ -1,0 +1,7 @@
+{
+  "obsidian": { "label": "Obsidian", "bg_base": "#111219", "surface": "#191B25", "elevated": "#232637", "border": "#34384B", "accent_primary": "#BDB2FF", "accent_secondary": "#80BDF3" },
+  "pure-oled": { "label": "Pure OLED", "bg_base": "#000000", "surface": "#0A0A0A", "elevated": "#141414", "border": "#333333", "accent_primary": "#DAD9F0", "accent_secondary": "#82AEC7" },
+  "neon-flux": { "label": "Neon Flux", "bg_base": "#080B1B", "surface": "#10152B", "elevated": "#18203B", "border": "#303A62", "accent_primary": "#5EEFFF", "accent_secondary": "#D781FF" },
+  "crimson": { "label": "Crimson", "bg_base": "#151116", "surface": "#231820", "elevated": "#302028", "border": "#51323D", "accent_primary": "#FF8396", "accent_secondary": "#FFC07C" },
+  "emerald-stealth": { "label": "Emerald Stealth", "bg_base": "#0B1516", "surface": "#122125", "elevated": "#1A2D31", "border": "#2F4D51", "accent_primary": "#63E5AE", "accent_secondary": "#9AF1DF" }
+}

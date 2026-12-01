@@ -1,0 +1,715 @@
+use crate::metadata::GameMetadata;
+mod achievements;
+pub(crate) mod archive;
+mod backlog;
+mod preferences;
+mod stats;
+pub(crate) use achievements::{Achievement, AchievementWrite, IntegrationSettings, Unlock};
+pub(crate) use preferences::ThemeSettings;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::Serialize;
+pub(crate) use stats::LibraryStats;
+use std::{
+    collections::HashSet,
+    env, fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+};
+
+#[derive(Clone)]
+pub(crate) struct Database {
+    connection: Arc<Mutex<Connection>>,
+    catalog_revision: Arc<AtomicU64>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Game {
+    unlocked_achievements: i64,
+    total_achievements: i64,
+    id: i64,
+    title: String,
+    exe_name: String,
+    exe_path: Option<String>,
+    cover_path: Option<String>,
+    banner_path: Option<String>,
+    status: String,
+    total_seconds: i64,
+    last_played: Option<String>,
+    created_at: String,
+    steam_app_id: Option<i64>,
+    description: Option<String>,
+    genres: Vec<String>,
+    developer: Option<String>,
+    release_date: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct GameSession {
+    id: i64,
+    game_id: i64,
+    started_at: String,
+    ended_at: Option<String>,
+    duration_seconds: i64,
+}
+
+pub(crate) struct TrackedGame {
+    pub id: i64,
+    pub title: String,
+    pub exe_name: String,
+    pub exe_path: String,
+    pub is_rom: bool,
+}
+
+impl Database {
+    pub fn open() -> Result<(Self, PathBuf, PathBuf), Box<dyn std::error::Error>> {
+        let local_data = env::var_os("LOCALAPPDATA")
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is missing"))?;
+        let directory = PathBuf::from(local_data).join("GameVault");
+        let artwork = directory.join("cache").join("artwork");
+        let achievements = directory.join("cache").join("achievements");
+        fs::create_dir_all(&artwork)?;
+        fs::create_dir_all(&achievements)?;
+        Ok((
+            Self::open_file(&directory.join("vault.db"))?,
+            artwork,
+            achievements,
+        ))
+    }
+
+    fn open_file(path: &Path) -> rusqlite::Result<Self> {
+        let mut connection = Connection::open(path)?;
+        connection.execute_batch(include_str!("schema.sql"))?;
+        migrate_games(&mut connection)?;
+        backlog::migrate(&mut connection)?;
+        achievements::migrate(&mut connection)?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+            catalog_revision: Arc::new(AtomicU64::new(0)),
+        })
+    }
+
+    fn connection(&self) -> Result<MutexGuard<'_, Connection>, String> {
+        self.connection
+            .lock()
+            .map_err(|_| "The GameVault database lock was poisoned.".into())
+    }
+
+    pub fn add_game(
+        &self,
+        title: &str,
+        path: &str,
+        status: &str,
+        steam_app_id: Option<u32>,
+    ) -> Result<i64, String> {
+        self.insert_game(title, Some(path), status, steam_app_id)
+    }
+
+    pub fn add_backlog_game(&self, title: &str, steam_app_id: u32) -> Result<i64, String> {
+        self.insert_game(title, None, "Backlog", Some(steam_app_id))
+    }
+
+    fn insert_game(
+        &self,
+        title: &str,
+        path: Option<&str>,
+        status: &str,
+        steam_app_id: Option<u32>,
+    ) -> Result<i64, String> {
+        let connection = self.connection()?;
+        let title = title.trim();
+        let status = status.trim();
+        if title.is_empty() || status.is_empty() {
+            return Err("Enter a title and status.".into());
+        }
+        let name = path.map(executable_name).transpose()?.unwrap_or_default();
+        let already_exists = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM games
+                 WHERE (launch_args IS NULL AND replace(exe_path, '/', char(92)) = replace(?1, '/', char(92)) COLLATE NOCASE)
+                    OR (?2 IS NOT NULL AND steam_app_id = ?2))",
+                params![path, steam_app_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if already_exists {
+            return Err("This game is already in your library.".into());
+        }
+        connection
+            .execute(
+                "INSERT INTO games (title, exe_name, exe_path, status, steam_app_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![title, name, path, status, steam_app_id],
+            )
+            .map_err(|error| {
+                if error.sqlite_error().is_some_and(|code| {
+                    code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                }) {
+                    "This executable is already in your library.".into()
+                } else {
+                    error.to_string()
+                }
+            })?;
+        self.catalog_revision.fetch_add(1, Ordering::Release);
+        Ok(connection.last_insert_rowid())
+    }
+
+    pub fn edit_game(
+        &self,
+        game_id: i64,
+        title: &str,
+        path: &str,
+        total_seconds: Option<i64>,
+    ) -> Result<(), String> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Enter a game title.".into());
+        }
+        if total_seconds.is_some_and(|seconds| !(0..=9_007_199_254_740_991).contains(&seconds)) {
+            return Err("Enter a valid nonnegative playtime.".into());
+        }
+        self.update_game(game_id, Some(title), path, total_seconds)
+    }
+
+    pub fn link_game_executable(&self, game_id: i64, path: &str) -> Result<(), String> {
+        executable_name(path)?;
+        self.update_game(game_id, None, path, None)
+    }
+
+    fn update_game(
+        &self,
+        game_id: i64,
+        title: Option<&str>,
+        path: &str,
+        total_seconds: Option<i64>,
+    ) -> Result<(), String> {
+        let path = (!path.is_empty()).then_some(path);
+        let name = path.map(executable_name).transpose()?;
+        let connection = self.connection()?;
+        let duplicate = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM games WHERE id <> ?1 AND launch_args IS NULL
+             AND (SELECT launch_args FROM games WHERE id = ?1) IS NULL
+             AND replace(exe_path, '/', char(92)) = replace(?2, '/', char(92)) COLLATE NOCASE)",
+                params![game_id, path],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if duplicate {
+            return Err("This executable is already in your library.".into());
+        }
+        let changed = connection
+            .execute(
+                "UPDATE games SET title = COALESCE(?2, title),
+                     exe_name = COALESCE(?3, exe_name), exe_path = COALESCE(?4, exe_path),
+                     status = CASE WHEN ?4 IS NOT NULL AND COALESCE(exe_path, '') = ''
+                         AND status = 'Backlog' THEN 'Playing' ELSE status END,
+                     total_seconds = COALESCE(?5, total_seconds)
+                 WHERE id = ?1 AND (?2 IS NOT NULL OR COALESCE(exe_path, '') = '')",
+                params![game_id, title, name, path, total_seconds],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed == 0 {
+            return Err(
+                "This game is no longer in your library or already has an executable.".into(),
+            );
+        }
+        self.catalog_revision.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn games(&self) -> Result<Vec<Game>, String> {
+        let connection = self.connection()?;
+        let mut query = connection
+            .prepare_cached(
+                "SELECT id, title, exe_name, exe_path, cover_path, banner_path,
+                        COALESCE(status, 'Playing'), COALESCE(total_seconds, 0), last_played,
+                        created_at, steam_app_id, description, genres, developer, release_date,
+                        (SELECT COUNT(*) FROM achievements WHERE game_id = games.id AND unlocked = 1),
+                        (SELECT COUNT(*) FROM achievements WHERE game_id = games.id)
+                 FROM games ORDER BY last_played DESC, created_at DESC, id DESC",
+            )
+            .map_err(|error| error.to_string())?;
+        let games = query
+            .query_map([], |row| {
+                Ok(Game {
+                    unlocked_achievements: row.get(15)?,
+                    total_achievements: row.get(16)?,
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    exe_name: row.get(2)?,
+                    exe_path: row.get(3)?,
+                    cover_path: row.get(4)?,
+                    banner_path: row.get(5)?,
+                    status: row.get(6)?,
+                    total_seconds: row.get(7)?,
+                    last_played: row.get(8)?,
+                    created_at: row.get(9)?,
+                    steam_app_id: row.get(10)?,
+                    description: row.get(11)?,
+                    genres: row
+                        .get::<_, Option<String>>(12)?
+                        .and_then(|value| serde_json::from_str(&value).ok())
+                        .unwrap_or_default(),
+                    developer: row.get(13)?,
+                    release_date: row.get(14)?,
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        games
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn game_sessions(&self, game_id: i64) -> Result<Vec<GameSession>, String> {
+        let connection = self.connection()?;
+        let mut query = connection
+            .prepare_cached(
+                "SELECT id, game_id, started_at, ended_at, duration_seconds
+                 FROM sessions WHERE game_id = ?1 ORDER BY started_at DESC, id DESC",
+            )
+            .map_err(|error| error.to_string())?;
+        let sessions = query
+            .query_map([game_id], |row| {
+                Ok(GameSession {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    started_at: row.get(2)?,
+                    ended_at: row.get(3)?,
+                    duration_seconds: row.get(4)?,
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        sessions
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn steam_associations(&self) -> Result<Vec<(Option<i64>, String)>, String> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached("SELECT steam_app_id, CASE WHEN launch_args IS NULL THEN COALESCE(exe_path, '') ELSE '' END FROM games")
+            .map_err(|error| error.to_string())?;
+        let associations = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| error.to_string())?;
+        associations
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn launch_configuration(
+        &self,
+        game_id: i64,
+    ) -> Result<(Option<String>, Option<String>), String> {
+        self.connection()?
+            .query_row(
+                "SELECT exe_path, launch_args FROM games WHERE id = ?1",
+                [game_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "This game is no longer in your library.".into())
+    }
+
+    pub fn add_rom(&self, title: &str, path: &str, args: &[String]) -> Result<Option<i64>, String> {
+        let name = executable_name(path)?;
+        let args = serde_json::to_string(args).map_err(|error| error.to_string())?;
+        let connection = self.connection()?;
+        let inserted = connection
+            .execute(
+                "INSERT INTO games (title, exe_name, exe_path, status, launch_args, created_at)
+             VALUES (?1, ?2, ?3, 'Backlog', ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             ON CONFLICT DO NOTHING",
+                params![title, name, path, args],
+            )
+            .map_err(|error| error.to_string())?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        self.catalog_revision.fetch_add(1, Ordering::Release);
+        Ok(Some(connection.last_insert_rowid()))
+    }
+
+    pub fn game_app_id(&self, game_id: i64) -> Result<Option<i64>, String> {
+        self.connection()?
+            .query_row(
+                "SELECT steam_app_id FROM games WHERE id = ?1",
+                [game_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "This game is no longer in your library.".into())
+    }
+
+    pub fn matches_metadata_target(
+        &self,
+        game_id: i64,
+        expected_app_id: Option<i64>,
+        original_title: &str,
+    ) -> Result<bool, String> {
+        self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM games WHERE id = ?1 AND steam_app_id IS ?2 AND title = ?3)",
+            params![game_id, expected_app_id, original_title.trim()],
+            |row| row.get(0),
+        ).map_err(|error| error.to_string())
+    }
+
+    pub fn save_metadata(
+        &self,
+        game_id: i64,
+        metadata: &GameMetadata,
+        expected_app_id: Option<i64>,
+    ) -> Result<bool, String> {
+        let genres = (!metadata.genres.is_empty())
+            .then(|| serde_json::to_string(&metadata.genres))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let connection = self.connection()?;
+        let changed = connection
+            .execute(
+                "UPDATE games
+                 SET steam_app_id = ?2, title = CASE WHEN steam_app_id IS ?2 THEN title ELSE ?3 END,
+                     description = ?4, genres = ?5,
+                     developer = ?6, release_date = ?7, cover_path = ?8, banner_path = ?9
+                 WHERE id = ?1 AND steam_app_id IS ?10",
+                params![
+                    game_id,
+                    metadata.steam_app_id,
+                    metadata.title,
+                    metadata.description,
+                    genres,
+                    metadata.developer,
+                    metadata.release_date,
+                    metadata.cover_path,
+                    metadata.banner_path,
+                    expected_app_id,
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed != 0 {
+            self.catalog_revision.fetch_add(1, Ordering::Release);
+        }
+        Ok(changed != 0)
+    }
+
+    pub fn update_game_status(&self, game_id: i64, status: &str) -> Result<(), String> {
+        if !matches!(status, "Playing" | "Completed" | "Backlog" | "Dropped") {
+            return Err("Select a valid game status.".into());
+        }
+        let changed = self
+            .connection()?
+            .execute(
+                "UPDATE games SET status = ?2 WHERE id = ?1",
+                params![game_id, status],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed == 0 {
+            return Err("This game is no longer in your library.".into());
+        }
+        Ok(())
+    }
+
+    pub fn delete_game(&self, id: i64) -> Result<(), String> {
+        let connection = self.connection()?;
+        connection
+            .execute("DELETE FROM games WHERE id = ?1", [id])
+            .map_err(|error| error.to_string())?;
+        self.catalog_revision.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn catalog_revision(&self) -> u64 {
+        self.catalog_revision.load(Ordering::Acquire)
+    }
+
+    pub fn tracked_games(&self) -> Result<Vec<TrackedGame>, String> {
+        let connection = self.connection()?;
+        let mut query = connection
+            .prepare(
+                "SELECT id, title, exe_name, exe_path, launch_args IS NOT NULL FROM games
+                      WHERE exe_path IS NOT NULL AND exe_path <> '' ORDER BY id",
+            )
+            .map_err(|error| error.to_string())?;
+        let games = query
+            .query_map([], |row| {
+                Ok(TrackedGame {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    exe_name: row.get(2)?,
+                    exe_path: row.get(3)?,
+                    is_rom: row.get(4)?,
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        games
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn start_session(&self, game_id: i64) -> Result<Option<i64>, String> {
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        // A game can be deleted after the tracker takes its catalog snapshot.
+        let inserted = transaction
+            .execute(
+                "INSERT INTO sessions (game_id, started_at)
+                 SELECT id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM games WHERE id = ?1",
+                [game_id],
+            )
+            .map_err(|error| error.to_string())?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        let session_id = transaction.last_insert_rowid();
+        transaction
+            .execute(
+                "UPDATE games SET last_played = (SELECT started_at FROM sessions WHERE id = ?1)
+                 WHERE id = ?2",
+                params![session_id, game_id],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok(Some(session_id))
+    }
+
+    pub fn flush_session(
+        &self,
+        session_id: i64,
+        seconds: i64,
+        finished: bool,
+    ) -> Result<(), String> {
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        // Derive the increment from the committed duration so retries cannot count it twice.
+        transaction
+            .execute(
+                "UPDATE games
+                 SET total_seconds = COALESCE(total_seconds, 0) + (?2 - sessions.duration_seconds),
+                     last_played = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 FROM sessions WHERE sessions.id = ?1 AND sessions.game_id = games.id
+                   AND sessions.ended_at IS NULL",
+                params![session_id, seconds],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "UPDATE sessions
+                 SET duration_seconds = ?2,
+                     ended_at = CASE WHEN ?3 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END
+                 WHERE id = ?1 AND ended_at IS NULL",
+                params![session_id, seconds, finished],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())
+    }
+}
+
+fn executable_name(path: &str) -> Result<&str, String> {
+    let executable = Path::new(path);
+    executable
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|_| executable.is_absolute() && !path.contains('\0'))
+        .filter(|_| {
+            executable
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        })
+        .ok_or_else(|| "Select an executable using its full .exe path.".into())
+}
+
+fn migrate_games(connection: &mut Connection) -> rusqlite::Result<()> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing = {
+        let mut query = transaction.prepare("PRAGMA table_info(games)")?;
+        let columns =
+            query.query_map([], |row| Ok(row.get::<_, String>(1)?.to_ascii_lowercase()))?;
+        columns.collect::<Result<HashSet<_>, _>>()?
+    };
+    for (column, sql_type) in [
+        ("steam_app_id", "INTEGER"),
+        ("launch_args", "TEXT"),
+        ("description", "TEXT"),
+        ("genres", "TEXT"),
+        ("developer", "TEXT"),
+        ("release_date", "TEXT"),
+    ] {
+        if !existing.contains(column) {
+            transaction
+                .execute_batch(&format!("ALTER TABLE games ADD COLUMN {column} {sql_type}"))?;
+        }
+    }
+    transaction.commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_preserves_existing_games_and_sessions() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("vault.db");
+        let phase_one = Connection::open(&file).unwrap();
+        phase_one
+            .execute_batch(
+                &include_str!("schema.sql")
+                    .replace("exe_path TEXT,", "exe_path TEXT UNIQUE NOT NULL,"),
+            )
+            .unwrap();
+        phase_one
+            .execute_batch(
+                r"INSERT INTO games (id, title, exe_name, exe_path, created_at, total_seconds)
+             VALUES (9, 'Original', 'Original.exe', 'C:\Games\Original.exe', '2025-01-01', 42);
+             INSERT INTO sessions (game_id, started_at, ended_at, duration_seconds)
+             VALUES (9, '2025-01-01', '2025-01-02', 42);
+             INSERT INTO achievements (id, game_id, title, unlocked) VALUES (19, 9, 'Original trophy', 1);
+             CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+             INSERT INTO settings VALUES ('ui_density', 'compact');
+             CREATE INDEX games_title_fixture ON games (title);
+             UPDATE sqlite_sequence SET seq = 20 WHERE name = 'games';
+             ALTER TABLE games ADD COLUMN description TEXT;",
+            )
+            .unwrap();
+        drop(phase_one);
+
+        let migrated = Database::open_file(&file).unwrap();
+        let original = migrated.games().unwrap().remove(0);
+        assert_eq!(original.title, "Original");
+        assert_eq!(original.total_seconds, 42);
+        assert_eq!(original.steam_app_id, None);
+        assert!(original.genres.is_empty());
+        assert_eq!(migrated.game_sessions(9).unwrap()[0].duration_seconds, 42);
+        assert_eq!(migrated.achievements(9).unwrap().len(), 1);
+        {
+            let connection = migrated.connection().unwrap();
+            let saved: String = connection
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'ui_density'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(saved, "compact");
+            assert!(connection
+                .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'games_title_fixture'")
+                .unwrap()
+                .exists([])
+                .unwrap());
+        }
+        let backlog = migrated.add_backlog_game("Backlog One", 100).unwrap();
+        assert!(backlog > 20);
+        migrated.add_backlog_game("Backlog Two", 101).unwrap();
+        assert!(migrated.add_backlog_game("Duplicate", 100).is_err());
+        assert_eq!(migrated.launch_configuration(backlog).unwrap().0, None);
+        assert_eq!(migrated.tracked_games().unwrap().len(), 1);
+        assert!(migrated
+            .link_game_executable(backlog, r"C:\Games\Original.exe")
+            .is_err());
+        migrated
+            .link_game_executable(backlog, r"C:\Games\Backlog.exe")
+            .unwrap();
+        assert_eq!(migrated.tracked_games().unwrap().len(), 2);
+        assert_eq!(
+            migrated
+                .games()
+                .unwrap()
+                .into_iter()
+                .find(|game| game.id == backlog)
+                .unwrap()
+                .status,
+            "Playing"
+        );
+        migrated.update_game_status(9, "Dropped").unwrap();
+        assert!(migrated.update_game_status(9, "Invalid").is_err());
+        let details = GameMetadata {
+            steam_app_id: 620,
+            title: "Portal 2".into(),
+            description: Some("A puzzle game".into()),
+            genres: vec!["Action".into(), "Adventure".into()],
+            developer: Some("Valve".into()),
+            release_date: Some("2011".into()),
+            cover_path: Some("cover.jpg".into()),
+            banner_path: Some("banner.jpg".into()),
+        };
+        assert!(migrated.save_metadata(9, &details, None).unwrap());
+        assert!(!migrated.save_metadata(9, &details, None).unwrap());
+        drop(migrated);
+
+        let reopened = Database::open_file(&file).unwrap();
+        let game = reopened
+            .games()
+            .unwrap()
+            .into_iter()
+            .find(|game| game.id == 9)
+            .unwrap();
+        assert_eq!(game.title, "Portal 2");
+        assert_eq!(game.status, "Dropped");
+        assert_eq!(game.steam_app_id, Some(620));
+        assert_eq!(game.genres, ["Action", "Adventure"]);
+        assert_eq!(game.cover_path.as_deref(), Some("cover.jpg"));
+        assert_eq!(reopened.game_sessions(9).unwrap()[0].duration_seconds, 42);
+        let first = reopened
+            .add_rom("ROM one", r"C:\Tools\Emulator.exe", &["first.iso".into()])
+            .unwrap()
+            .unwrap();
+        let second = reopened
+            .add_rom("ROM two", r"C:\Tools\Emulator.exe", &["second.iso".into()])
+            .unwrap()
+            .unwrap();
+        assert_ne!(first, second);
+        assert!(reopened
+            .add_rom(
+                "ROM one again",
+                r"C:\Tools\Emulator.exe",
+                &["first.iso".into()]
+            )
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            reopened
+                .tracked_games()
+                .unwrap()
+                .iter()
+                .filter(|game| game.is_rom)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn session_flushes_increment_totals_once_and_delete_cascades() {
+        let database = Database::open_file(Path::new(":memory:")).unwrap();
+        let game_id = database
+            .add_game("Test Game", r"C:\Games\Test.EXE", "Playing", None)
+            .unwrap();
+        let session_id = database.start_session(game_id).unwrap().unwrap();
+
+        database.flush_session(session_id, 60, false).unwrap();
+        database.flush_session(session_id, 60, false).unwrap();
+        database.flush_session(session_id, 68, true).unwrap();
+        database.flush_session(session_id, 68, true).unwrap();
+
+        let games = database.games().unwrap();
+        assert_eq!(games[0].exe_name, "Test.EXE");
+        assert_eq!(games[0].total_seconds, 68);
+        assert!(games[0].last_played.is_some());
+        let sessions = database.game_sessions(game_id).unwrap();
+        assert_eq!(sessions[0].duration_seconds, 68);
+        assert!(sessions[0].ended_at.is_some());
+
+        database.delete_game(game_id).unwrap();
+        assert!(database.game_sessions(game_id).unwrap().is_empty());
+        assert!(database.start_session(game_id).unwrap().is_none());
+    }
+}

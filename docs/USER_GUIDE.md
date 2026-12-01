@@ -1,0 +1,54 @@
+# GameVault user guide
+
+## Get started
+
+Download the Windows x64 `*-setup.exe` from [GameVault Releases](https://github.com/rafaelsousa1909/gamevault/releases/latest). Open GameVault and use the setup wizard to choose a language and theme. Steam integration is optional. You can reopen the wizard from **Settings → General → Run Setup Wizard**.
+
+Use **Scan Steam** to find installed games, or **Add Game → Installed Game (.exe)** to select a game manually. Launch a game from GameVault or start the linked executable yourself. Open its detail page to see sessions, edit its status, or change its Steam match.
+
+## Steam achievements
+
+1. Sign in to Steam in your browser and open the [Steam Web API key page](https://steamcommunity.com/dev/apikey).
+2. Register a free key if Steam offers registration on your account. Follow Steam’s prompts, then copy the key shown on that page.
+3. Paste it into **Settings → General → Integrations → Steam Web API key**.
+4. To sync your own unlocks, also enter your numeric SteamID64. Sign in to [Steam account details](https://store.steampowered.com/account/) and look for the Steam ID under your account heading. A numeric profile URL such as `https://steamcommunity.com/profiles/<SteamID64>` also shows the ID.
+5. Select **Save settings**, then open a Steam-linked game and choose **Achievements → Sync Achievements**.
+
+Your key is stored locally in the GameVault database and sent to Steam when syncing. If definitions load and player unlocks fail, check the SteamID64 and your Steam **Game details** privacy setting. Keep API keys out of screenshots, logs, and issue reports. [Valve Web API documentation](https://steamcommunity.com/dev)
+
+## Add a game you plan to play
+
+Open **Add Game → Add to Backlog (No EXE)**, type the game name, and choose a Steam result. GameVault adds it to the library while it fetches artwork. After installing it, open the game and choose **Link Executable** to enable launching and playtime tracking.
+
+## Import emulator games and ROMs
+
+Install and configure your emulator first. Confirm the game runs in it, then use **Add Game → Import ROMs**. Choose an emulator preset, its executable, and the folder containing your games. GameVault scans subfolders and skips duplicate imports.
+
+| Preset | Files scanned |
+| --- | --- |
+| PCSX2 | `.iso`, `.bin`, `.chd` |
+| RPCS3 | `EBOOT.BIN` in an extracted game folder |
+| Dolphin | `.iso`, `.rvz`, `.wbfs` |
+| Ryujinx | `.nsp`, `.xci` |
+
+Use **Launch** inside GameVault so the tracker can associate the emulator process with that ROM. The local achievement watcher is a separate integration. It reads supported `achievements.json` or `achievements.ini` files under a Steam App ID directory. Add any additional compatible roots in **Settings → General → Integrations**.
+
+## Customize GameVault
+
+- **Settings → Appearance** offers preset themes, custom accent and background colours, a glow toggle, and a test achievement toast.
+- **Settings → General → Language / Idioma** changes the app, tray menu, and toast to **English** or **Português**.
+- **Settings → General → Discord Rich Presence** lets you enable activity sharing and enter an Application ID from the [Discord Developer Portal](https://discord.com/developers/applications).
+
+## Export and restore a backup
+
+Choose **Settings → General → Backup → Export Backup** and save the ZIP. It contains the library, sessions, settings, and cached artwork. It also contains any saved Steam API key, so keep it private.
+
+Choose **Restore Backup**, select the ZIP, and confirm. GameVault restarts with the selected library and keeps a `.bak` copy of the previous database in `%LOCALAPPDATA%\GameVault`. If games are now on another drive or computer, use **Edit Game** to resolve executable paths. ROM and emulator paths still refer to local files.
+
+## Windows and tray troubleshooting
+
+- **SmartScreen warning:** Windows may flag an unsigned installer with little download history. Verify it came from the official release page before running it. On a company-managed PC, follow your administrator’s instructions. [Microsoft SmartScreen help](https://support.microsoft.com/en-us/windows/security/windows-security/app-browser-control-in-the-windows-security-app)
+- **Window disappeared:** Look in the notification area, including its overflow menu. Click the GameVault icon or select **Open Library**. Closing the window keeps the tracker running. Select **Quit** from the tray to save and end the current session.
+- **Nothing opens:** Check for an existing tray instance and make sure the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) is installed.
+- **No playtime:** Verify the executable path points to the process that actually runs the game. For ROMs, launch them from GameVault with the matching emulator preset.
+- **Start at sign-in:** Enable **Start with Windows** in **Settings → General** to boot directly into the tray.

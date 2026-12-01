@@ -1,0 +1,702 @@
+use crate::{
+    achievements::{self, AchievementEngine},
+    autostart,
+    db::{
+        Achievement, Database, Game, GameSession, IntegrationSettings, LibraryStats, ThemeSettings,
+    },
+    metadata::{exact_match, steam_id, Candidate, MetadataService},
+    overlay::Overlay,
+    steam::{self, SteamGame},
+    tracker::{Tracker, TrackingStatus},
+};
+use std::sync::Arc;
+use std::{os::windows::ffi::OsStrExt, path::Path, process::Command};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri_plugin_opener::OpenerExt;
+use windows::{
+    core::{w, PCWSTR},
+    Win32::{
+        Foundation::ERROR_ELEVATION_REQUIRED,
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    },
+};
+
+pub(crate) async fn query<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn add_game(
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    title: String,
+    exe_path: String,
+    status: String,
+    steam_app_id: Option<i64>,
+) -> Result<i64, String> {
+    let database = database.inner().clone();
+    let metadata = metadata.inner().clone();
+    let lookup_title = title.clone();
+    let app_id = steam_app_id.map(steam_id).transpose()?;
+    let writer = database.clone();
+    let game_id = query(move || writer.add_game(&title, &exe_path, &status, app_id)).await?;
+    on_game_added(&app, &database, game_id, app_id.is_some()).await;
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) =
+            enrich_game(&app, database, &metadata, game_id, &lookup_title, app_id).await
+        {
+            eprintln!("GameVault Steam metadata: {error}");
+        }
+    });
+    Ok(game_id)
+}
+
+async fn on_game_added(app: &AppHandle, database: &Database, game_id: i64, steam_linked: bool) {
+    let rules = database.clone();
+    match query(move || {
+        rules.game_milestones(game_id, 0)?;
+        rules.library_milestones(false)
+    })
+    .await
+    {
+        Ok((_, unlocks)) if !unlocks.is_empty() => {
+            achievements::publish(
+                app,
+                None,
+                unlocks,
+                achievements::playing_since(app, None).is_some(),
+            );
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("GameVault milestones: {error}"),
+    }
+    if steam_linked {
+        app.state::<Arc<AchievementEngine>>().watcher.refresh();
+    }
+    let _ = app.emit("library-stats-changed", ());
+}
+
+#[tauri::command]
+pub(crate) async fn import_roms(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    emulator: crate::roms::Emulator,
+    executable: String,
+    folder: String,
+) -> Result<usize, String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    let metadata = metadata.inner().clone();
+    let writer = database.clone();
+    let imported = query(move || {
+        let roms = crate::roms::scan(emulator, Path::new(&executable), Path::new(&folder))?;
+        let mut added = Vec::new();
+        for rom in roms {
+            if let Some(id) = writer.add_rom(&rom.title, &executable, &rom.args)? {
+                added.push((id, rom.title));
+                if let Err(error) = writer.game_milestones(id, 0) {
+                    eprintln!("GameVault ROM milestones: {error}");
+                }
+            }
+        }
+        Ok(added)
+    })
+    .await?;
+    let count = imported.len();
+    if let Some((id, _)) = imported.last() {
+        on_game_added(&app, &database, *id, false).await;
+        tauri::async_runtime::spawn(async move {
+            for (id, title) in imported {
+                if let Err(error) =
+                    enrich_game(&app, database.clone(), &metadata, id, &title, None).await
+                {
+                    eprintln!("GameVault ROM metadata: {error}");
+                }
+            }
+        });
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+pub(crate) async fn add_backlog_game(
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    engine: State<'_, Arc<AchievementEngine>>,
+    title: String,
+    steam_app_id: i64,
+) -> Result<i64, String> {
+    let app_id = steam_id(steam_app_id)?;
+    let database = database.inner().clone();
+    let metadata = metadata.inner().clone();
+    let engine = engine.inner().clone();
+    let writer = database.clone();
+    let lookup_title = title.clone();
+    let game_id = query(move || writer.add_backlog_game(&title, app_id)).await?;
+    on_game_added(&app, &database, game_id, true).await;
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = enrich_game(
+            &app,
+            database.clone(),
+            &metadata,
+            game_id,
+            &lookup_title,
+            Some(app_id),
+        )
+        .await
+        {
+            eprintln!("GameVault Steam metadata: {error}");
+        }
+        if let Err(error) = engine
+            .sync(&app, database, &metadata, game_id, None, true)
+            .await
+        {
+            eprintln!("GameVault Steam achievements: {error}");
+        }
+    });
+    Ok(game_id)
+}
+
+async fn enrich_game(
+    app: &AppHandle,
+    database: Database,
+    metadata: &MetadataService,
+    game_id: i64,
+    title: &str,
+    known_id: Option<u32>,
+) -> Result<(), String> {
+    let target_id = match known_id {
+        Some(id) => id,
+        None => {
+            let candidates = metadata.search(title).await?;
+            let Some(id) = exact_match(title, &candidates) else {
+                return Ok(());
+            };
+            id
+        }
+    };
+    let _update = metadata.lock_game(game_id).await;
+    let expected = known_id.map(i64::from);
+    let reader = database.clone();
+    let original_title = title.to_owned();
+    if !query(move || reader.matches_metadata_target(game_id, expected, &original_title)).await? {
+        return Ok(());
+    }
+    let details = metadata.details(target_id).await?;
+    if query(move || database.save_metadata(game_id, &details, expected)).await? {
+        let _ = app.emit("game-metadata-updated", game_id);
+        app.state::<Arc<AchievementEngine>>().watcher.refresh();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn search_metadata(
+    metadata: State<'_, Arc<MetadataService>>,
+    query: String,
+) -> Result<Vec<Candidate>, String> {
+    metadata.search(&query).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_backlog_release_years(
+    metadata: State<'_, Arc<MetadataService>>,
+    app_ids: Vec<u32>,
+) -> Result<std::collections::HashMap<u32, u16>, String> {
+    Ok(metadata.inner().clone().release_years(app_ids).await)
+}
+
+#[tauri::command]
+pub(crate) async fn link_game_executable(
+    database: State<'_, Database>,
+    game_id: i64,
+    exe_path: String,
+) -> Result<(), String> {
+    let database = database.inner().clone();
+    query(move || database.link_game_executable(game_id, &exe_path)).await
+}
+
+#[tauri::command]
+pub(crate) async fn apply_game_metadata(
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    game_id: i64,
+    steam_app_id: i64,
+) -> Result<(), String> {
+    let app_id = steam_id(steam_app_id)?;
+    let _update = metadata.lock_game(game_id).await;
+    let database = database.inner().clone();
+    let reader = database.clone();
+    let expected = query(move || reader.game_app_id(game_id)).await?;
+    let details = metadata.details(app_id).await?;
+    if !query(move || database.save_metadata(game_id, &details, expected)).await? {
+        return Err("This game is no longer in your library.".into());
+    }
+    let _ = app.emit("game-metadata-updated", game_id);
+    app.state::<Arc<AchievementEngine>>().watcher.refresh();
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn update_game_status(
+    database: State<'_, Database>,
+    game_id: i64,
+    status: String,
+) -> Result<(), String> {
+    let database = database.inner().clone();
+    query(move || database.update_game_status(game_id, &status)).await
+}
+
+#[tauri::command]
+pub(crate) async fn scan_steam_library(
+    database: State<'_, Database>,
+) -> Result<Vec<SteamGame>, String> {
+    let database = database.inner().clone();
+    query(move || steam::scan(&database)).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_games(database: State<'_, Database>) -> Result<Vec<Game>, String> {
+    let database = database.inner().clone();
+    query(move || database.games()).await
+}
+
+#[tauri::command]
+pub(crate) async fn launch_game(
+    window: WebviewWindow,
+    app: AppHandle,
+    game_id: i64,
+    database: State<'_, Database>,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    query(move || {
+        let (configured_path, launch_args) = database.launch_configuration(game_id)?;
+        let configured_path = configured_path
+            .filter(|path| !path.is_empty())
+            .ok_or("Link an executable before launching this game.")?;
+        let executable = Path::new(&configured_path);
+        if !executable.is_absolute()
+            || !executable
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            || !executable.is_file()
+        {
+            return Err(
+                "The game executable could not be found. Update its path in Edit Game.".into(),
+            );
+        }
+        let directory = executable
+            .parent()
+            .ok_or("The game path has no parent folder.")?;
+        let mut command = Command::new(executable);
+        command.current_dir(directory);
+        if let Some(args) = &launch_args {
+            let args: Vec<String> = serde_json::from_str(args)
+                .map_err(|_| "The saved ROM launch arguments are invalid.")?;
+            command.args(args);
+        }
+        match command.spawn() {
+            Ok(child) => {
+                if launch_args.is_some() {
+                    app.state::<Tracker>().register_rom(game_id, child);
+                }
+                Ok(())
+            }
+            Err(error)
+                if launch_args.is_none()
+                    && error.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED.0 as i32) =>
+            {
+                launch_elevated(executable, directory)
+            }
+            Err(error) => Err(format!("Could not launch the game: {error}")),
+        }
+    })
+    .await
+}
+
+fn launch_elevated(executable: &Path, directory: &Path) -> Result<(), String> {
+    let file: Vec<u16> = executable.as_os_str().encode_wide().chain([0]).collect();
+    let folder: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR(folder.as_ptr()),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result.0 as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows could not launch the game as administrator (code {code})."
+        ))
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn get_game_sessions(
+    database: State<'_, Database>,
+    game_id: i64,
+) -> Result<Vec<GameSession>, String> {
+    let database = database.inner().clone();
+    query(move || database.game_sessions(game_id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_game(
+    app: AppHandle,
+    database: State<'_, Database>,
+    id: i64,
+) -> Result<(), String> {
+    let database = database.inner().clone();
+    query(move || database.delete_game(id)).await?;
+    let _ = app.emit("library-stats-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn get_tracking_status(
+    tracker: State<'_, Tracker>,
+) -> Result<Option<TrackingStatus>, String> {
+    tracker.status()
+}
+
+#[tauri::command]
+pub(crate) async fn get_achievements(
+    database: State<'_, Database>,
+    game_id: i64,
+) -> Result<Vec<Achievement>, String> {
+    let database = database.inner().clone();
+    query(move || database.achievements(game_id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn sync_game_achievements(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    engine: State<'_, Arc<AchievementEngine>>,
+    metadata: State<'_, Arc<MetadataService>>,
+    game_id: i64,
+) -> Result<usize, String> {
+    library_only(&window)?;
+    let since = achievements::playing_since(&app, Some(game_id));
+    engine
+        .sync(
+            &app,
+            database.inner().clone(),
+            &metadata,
+            game_id,
+            since,
+            false,
+        )
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_integration_settings(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+) -> Result<IntegrationSettings, String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    query(move || database.integration_settings()).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_integration_settings(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+    engine: State<'_, Arc<AchievementEngine>>,
+    mut settings: IntegrationSettings,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let (key, steam_id) =
+        steam_credentials(settings.steam_api_key.as_deref(), &settings.steam_id_64)?;
+    let (key, steam_id) = (key.map(str::to_owned), steam_id.to_owned());
+    settings.steam_api_key = key;
+    settings.steam_id_64 = steam_id;
+    settings.custom_emulator_paths = settings
+        .custom_emulator_paths
+        .into_iter()
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty())
+        .collect();
+    if !achievements::settings_paths_valid(&settings.custom_emulator_paths) {
+        return Err("Use full directory paths for emulator saves.".into());
+    }
+    let database = database.inner().clone();
+    query(move || database.save_integration_settings(&settings)).await?;
+    engine.watcher.refresh();
+    Ok(())
+}
+
+fn steam_credentials<'a>(
+    key: Option<&'a str>,
+    id: &'a str,
+) -> Result<(Option<&'a str>, &'a str), String> {
+    let id = id.trim();
+    if !id.is_empty() && !id.parse::<u64>().is_ok_and(|value| value > 0) {
+        return Err("Enter a numeric SteamID64.".into());
+    }
+    let key = key.map(str::trim);
+    if key.is_some_and(|key| key.len() > 256 || key.chars().any(char::is_control)) {
+        return Err("Enter a valid Steam Web API key.".into());
+    }
+    Ok((key, id))
+}
+
+#[tauri::command]
+pub(crate) async fn get_onboarding_required(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+) -> Result<bool, String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    query(move || database.onboarding_required()).await
+}
+
+#[tauri::command]
+pub(crate) async fn finish_onboarding(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    theme: ThemeSettings,
+    steam_api_key: Option<String>,
+    steam_id_64: Option<String>,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    let saved = theme.clone();
+    query(move || {
+        let (key, id) = steam_credentials(
+            steam_api_key.as_deref(),
+            steam_id_64.as_deref().unwrap_or_default(),
+        )?;
+        database.finish_onboarding(&saved, key, Some(id))
+    })
+    .await?;
+    if let Err(error) = crate::tray::update_theme(&app, &theme) {
+        eprintln!("GameVault tray theme: {error}");
+    }
+    let _ = app.emit("theme-preferences-changed", &theme);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn open_steam_api_key_page(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    library_only(&window)?;
+    app.opener()
+        .open_url("https://steamcommunity.com/dev/apikey", None::<&str>)
+        .map_err(|_| "Could not open the Steam API key page.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn get_discord_settings(
+    database: State<'_, Database>,
+) -> Result<crate::discord::DiscordSettings, String> {
+    let database = database.inner().clone();
+    query(move || database.discord_settings()).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_discord_settings(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    settings: crate::discord::DiscordSettings,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    query(move || database.save_discord_settings(&settings)).await?;
+    app.state::<crate::discord::Presence>().refresh();
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn get_language(database: State<'_, Database>) -> Result<String, String> {
+    let database = database.inner().clone();
+    query(move || database.language()).await
+}
+
+#[tauri::command]
+pub(crate) async fn set_language(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    language: String,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    let saved = language.clone();
+    query(move || database.save_language(&saved)).await?;
+    if let Err(error) = crate::tray::update_language(&app, &language) {
+        eprintln!("GameVault tray language: {error}");
+    }
+    let _ = app.emit("language-changed", &language);
+    app.state::<crate::discord::Presence>().refresh();
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn get_theme_preferences(
+    database: State<'_, Database>,
+) -> Result<ThemeSettings, String> {
+    let database = database.inner().clone();
+    query(move || database.theme_preferences()).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_theme_preferences(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    theme: ThemeSettings,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    let saved = theme.clone();
+    query(move || database.save_theme_preferences(&saved)).await?;
+    if let Err(error) = crate::tray::update_theme(&app, &theme) {
+        eprintln!("Could not update the GameVault tray icon: {error}");
+    }
+    let _ = app.emit("theme-preferences-changed", &theme);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn export_backup(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+    dest_path: String,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    query(move || {
+        let directory = crate::db::archive::vault_directory().map_err(|error| error.to_string())?;
+        crate::db::archive::export(&database, &directory, Path::new(&dest_path))
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn import_backup(
+    window: WebviewWindow,
+    app: AppHandle,
+    zip_path: String,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    library_only(&window)?;
+    query(move || {
+        let directory = crate::db::archive::vault_directory().map_err(|error| error.to_string())?;
+        crate::db::archive::stage(&directory, Path::new(&zip_path))
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = app.state::<Tracker>().shutdown() {
+            crate::db::archive::cancel(&directory);
+            return Err(error);
+        }
+        app.state::<crate::AppLifecycle>()
+            .allow_exit
+            .store(true, Ordering::Release);
+        app.request_restart();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_library_stats(
+    database: State<'_, Database>,
+) -> Result<LibraryStats, String> {
+    let database = database.inner().clone();
+    query(move || database.library_stats()).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_autostart_enabled(window: WebviewWindow) -> Result<bool, String> {
+    library_only(&window)?;
+    query(autostart::enabled).await
+}
+
+#[tauri::command]
+pub(crate) async fn set_autostart_enabled(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+    enabled: bool,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    query(move || autostart::set_enabled(&database, enabled)).await
+}
+
+#[tauri::command]
+pub(crate) fn test_achievement_toast(
+    window: WebviewWindow,
+    overlay: State<'_, Arc<Overlay>>,
+    theme: Option<ThemeSettings>,
+) -> Result<(), String> {
+    library_only(&window)?;
+    if let Some(theme) = &theme {
+        theme.validate()?;
+    }
+    overlay.preview(theme)
+}
+
+#[tauri::command]
+pub(crate) async fn edit_game(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    metadata: State<'_, Arc<MetadataService>>,
+    game_id: i64,
+    title: String,
+    exe_path: String,
+    total_seconds: Option<i64>,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let _update = metadata.lock_game(game_id).await;
+    let database = database.inner().clone();
+    let unlocks = query(move || {
+        database.edit_game(game_id, &title, &exe_path, total_seconds)?;
+        Ok(database
+            .game_milestones(game_id, 0)
+            .unwrap_or_else(|error| {
+                eprintln!("GameVault milestones: {error}");
+                Vec::new()
+            }))
+    })
+    .await?;
+    let _ = app.emit("library-stats-changed", ());
+    if !unlocks.is_empty() {
+        achievements::publish(
+            &app,
+            Some(game_id),
+            unlocks,
+            achievements::playing_since(&app, Some(game_id)).is_some(),
+        );
+    }
+    Ok(())
+}
+
+fn library_only(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("Open the GameVault library to use this action.".into())
+    }
+}

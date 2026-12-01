@@ -1,0 +1,61 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GameVault",
+  "version": "0.1.0",
+  "identifier": "com.gamevault.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "GameVault",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 460,
+        "minHeight": 480,
+        "center": true,
+        "decorations": false,
+        "theme": "Dark",
+        "backgroundColor": "#111219",
+        "dragDropEnabled": false
+      },
+      {
+        "label": "toast",
+        "url": "index.html#/toast",
+        "create": false,
+        "title": "GameVault Achievement",
+        "width": 360,
+        "height": 96,
+        "visible": false,
+        "focus": false,
+        "focusable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "decorations": false,
+        "transparent": true,
+        "resizable": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' asset: http://asset.localhost https://asset.localhost https://*.steamstatic.com https://steamcdn-a.akamaihd.net",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost https://*.steamstatic.com https://steamcdn-a.akamaihd.net",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$LOCALDATA/GameVault/cache/**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "useLocalToolsDir": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"]
+  }
+}

@@ -1,0 +1,546 @@
+use crate::{
+    achievements,
+    db::{Database, TrackedGame},
+};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    io,
+    mem::size_of,
+    process::Child,
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Emitter, Manager};
+use windows::{
+    core::PWSTR,
+    Win32::{
+        Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE},
+        Globalization::{CompareStringOrdinal, CSTR_EQUAL},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            },
+            SystemInformation::{GetLocalTime, GetTickCount64},
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
+        UI::{
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+        },
+    },
+};
+
+const TICK_INTERVAL: Duration = Duration::from_secs(3);
+const MAX_TICK: Duration = Duration::from_secs(5);
+const FLUSH_INTERVAL: Duration = Duration::from_secs(60);
+const AFK_THRESHOLD_MS: u32 = 180_000;
+
+#[derive(Clone, Serialize)]
+pub(crate) struct TrackingStatus {
+    pub game_id: i64,
+    pub title: String,
+    session_seconds: u64,
+    pub is_paused: bool,
+    #[serde(skip)]
+    pub started_epoch: i64,
+}
+
+type LiveStatus = Arc<Mutex<Option<TrackingStatus>>>;
+type QuitReply = mpsc::Sender<Result<(), String>>;
+type RomProcesses = Arc<Mutex<HashMap<u32, (i64, Child)>>>;
+
+pub(crate) struct Tracker {
+    status: LiveStatus,
+    quit: mpsc::Sender<QuitReply>,
+    roms: RomProcesses,
+}
+
+impl Tracker {
+    pub fn start(app: AppHandle, database: Database, night_owl: bool) -> io::Result<Self> {
+        let status = LiveStatus::default();
+        let worker_status = status.clone();
+        let (quit, requests) = mpsc::channel();
+        let roms = RomProcesses::default();
+        let worker_roms = roms.clone();
+        thread::Builder::new()
+            .name("gamevault-tracker".into())
+            .spawn(move || {
+                Worker::new(app, database, worker_status, night_owl, worker_roms).run(requests)
+            })?;
+        Ok(Self { status, quit, roms })
+    }
+
+    pub fn register_rom(&self, game_id: i64, child: Child) {
+        self.roms
+            .lock()
+            .expect("ROM process lock")
+            .insert(child.id(), (game_id, child));
+    }
+
+    pub fn status(&self) -> Result<Option<TrackingStatus>, String> {
+        self.status
+            .lock()
+            .map(|status| status.clone())
+            .map_err(|_| "The GameVault tracker status lock was poisoned.".into())
+    }
+
+    pub fn shutdown(&self) -> Result<(), String> {
+        let (reply, result) = mpsc::channel();
+        self.quit.send(reply).map_err(|error| error.to_string())?;
+        result.recv().map_err(|error| error.to_string())?
+    }
+}
+
+struct ActiveSession {
+    id: i64,
+    pid: u32,
+    status: TrackingStatus,
+    elapsed: Duration,
+    last_flush: Instant,
+    finished: bool,
+}
+
+impl ActiveSession {
+    fn update(&mut self, focused: bool, idle_ms: u32, elapsed: Duration) {
+        self.status.is_paused = !focused && idle_ms > AFK_THRESHOLD_MS;
+        if !self.status.is_paused {
+            self.elapsed += elapsed.min(MAX_TICK);
+            self.status.session_seconds = self.elapsed.as_secs();
+        }
+    }
+
+    fn flush(&self, database: &Database, finished: bool) -> Result<(), String> {
+        database.flush_session(self.id, self.status.session_seconds as i64, finished)
+    }
+}
+
+struct Candidate {
+    game: TrackedGame,
+    name: Vec<u16>,
+    path: Vec<u16>,
+}
+
+impl From<TrackedGame> for Candidate {
+    fn from(game: TrackedGame) -> Self {
+        let name = game.exe_name.encode_utf16().collect();
+        let path = game.exe_path.replace('/', "\\").encode_utf16().collect();
+        Self { game, name, path }
+    }
+}
+
+struct Worker {
+    app: AppHandle,
+    night_owl: bool,
+    database: Database,
+    status: LiveStatus,
+    active: Option<ActiveSession>,
+    catalog: Vec<Candidate>,
+    revision: Option<u64>,
+    path_buffer: Vec<u16>,
+    roms: RomProcesses,
+}
+
+impl Worker {
+    fn new(
+        app: AppHandle,
+        database: Database,
+        status: LiveStatus,
+        night_owl: bool,
+        roms: RomProcesses,
+    ) -> Self {
+        Self {
+            app,
+            night_owl,
+            database,
+            status,
+            active: None,
+            catalog: Vec::new(),
+            revision: None,
+            path_buffer: Vec::new(),
+            roms,
+        }
+    }
+
+    fn run(mut self, requests: mpsc::Receiver<QuitReply>) {
+        let mut last_tick = Instant::now();
+        let mut next_tick = last_tick;
+        loop {
+            match requests.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+                Ok(reply) => {
+                    let result = self.finish_session(false);
+                    let stop = result.is_ok();
+                    let _ = reply.send(result);
+                    if stop {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Err(error) = self.finish_session(false) {
+                        eprintln!("Could not flush the last session: {error}");
+                    }
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    if let Err(error) = self.tick(now, now.duration_since(last_tick)) {
+                        eprintln!("GameVault tracker: {error}");
+                    }
+                    last_tick = now;
+                    next_tick = now + TICK_INTERVAL;
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self, now: Instant, elapsed: Duration) -> Result<(), String> {
+        let revision = self.database.catalog_revision();
+        if self.revision != Some(revision) {
+            self.catalog = self
+                .database
+                .tracked_games()?
+                .into_iter()
+                .map(Candidate::from)
+                .collect();
+            if let Some(session) = self.active.as_mut() {
+                if let Some(game) = self
+                    .catalog
+                    .iter()
+                    .find(|candidate| candidate.game.id == session.status.game_id)
+                {
+                    if session.status.title != game.game.title {
+                        session.status.title.clone_from(&game.game.title);
+                        if let Some(status) =
+                            self.status.lock().expect("tracker status lock").as_mut()
+                        {
+                            status.title.clone_from(&game.game.title);
+                        }
+                    }
+                }
+            }
+            self.revision = Some(revision);
+        }
+        if self.active.as_ref().is_some_and(|session| session.finished) {
+            self.finish_session(true)?;
+        }
+        if self.catalog.is_empty() {
+            return self.finish_session(true);
+        }
+
+        let foreground = foreground_pid();
+        let current = self
+            .active
+            .as_ref()
+            .map(|session| (session.status.game_id, session.pid));
+        let roms = {
+            let mut roms = self.roms.lock().expect("ROM process lock");
+            roms.retain(|_, (_, process)| matches!(process.try_wait(), Ok(None)));
+            roms.iter().map(|(&pid, (id, _))| (pid, *id)).collect()
+        };
+        let scan = scan_processes(
+            &self.catalog,
+            &mut self.path_buffer,
+            foreground,
+            current,
+            &roms,
+        )
+        .map_err(|error| error.to_string())?;
+        let focused_rom = scan.next.as_ref().is_some_and(|process| {
+            process.focused
+                && self.catalog[process.candidate].game.is_rom
+                && current
+                    .is_some_and(|(active, _)| active != self.catalog[process.candidate].game.id)
+        });
+        if scan.current_running && !focused_rom {
+            let session = self
+                .active
+                .as_mut()
+                .expect("a running session already exists");
+            let idle = if scan.current_focused { 0 } else { idle_ms() };
+            session.update(scan.current_focused, idle, elapsed);
+            if let Some(status) = self.status.lock().expect("tracker status lock").as_mut() {
+                status.session_seconds = session.status.session_seconds;
+                status.is_paused = session.status.is_paused;
+            }
+            if now.duration_since(session.last_flush) >= FLUSH_INTERVAL {
+                session.flush(&self.database, false)?;
+                session.last_flush = now;
+                let game_id = session.status.game_id;
+                let seconds = session.status.session_seconds as i64;
+                save_milestones(&self.app, &self.database, game_id, seconds, true);
+            }
+            if !self.night_owl
+                && !session.status.is_paused
+                && session.status.session_seconds > 0
+                && (2..5).contains(&unsafe { GetLocalTime() }.wHour)
+            {
+                match self.database.library_milestones(true) {
+                    Ok((unlocked, unlocks)) => {
+                        self.night_owl = unlocked;
+                        if !unlocks.is_empty() {
+                            achievements::publish(&self.app, None, unlocks, true);
+                        }
+                    }
+                    Err(error) => eprintln!("GameVault Night Owl: {error}"),
+                }
+            }
+            return Ok(());
+        }
+
+        self.finish_session(!scan.current_running)?;
+        if let Some(process) = scan.next {
+            let game = &self.catalog[process.candidate].game;
+            if let Some(id) = self.database.start_session(game.id)? {
+                let status = TrackingStatus {
+                    game_id: game.id,
+                    title: game.title.clone(),
+                    session_seconds: 0,
+                    is_paused: !process.focused && idle_ms() > AFK_THRESHOLD_MS,
+                    started_epoch: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64,
+                };
+                *self.status.lock().expect("tracker status lock") = Some(status.clone());
+                self.app
+                    .state::<crate::discord::Presence>()
+                    .session(Some(status.clone()));
+                self.active = Some(ActiveSession {
+                    id,
+                    pid: process.pid,
+                    status,
+                    elapsed: Duration::ZERO,
+                    last_flush: now,
+                    finished: false,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_session(&mut self, process_ended: bool) -> Result<(), String> {
+        if let Some(session) = self.active.as_mut() {
+            session.finished = true;
+            session.flush(&self.database, true)?;
+            let game_id = session.status.game_id;
+            save_milestones(
+                &self.app,
+                &self.database,
+                game_id,
+                session.status.session_seconds as i64,
+                process_ended,
+            );
+            if process_ended {
+                achievements::sync_after_exit(
+                    self.app.clone(),
+                    self.database.clone(),
+                    game_id,
+                    session.status.started_epoch,
+                );
+            }
+            *self.status.lock().expect("tracker status lock") = None;
+            self.app.state::<crate::discord::Presence>().session(None);
+            self.active = None;
+        }
+        Ok(())
+    }
+}
+
+fn save_milestones(app: &AppHandle, database: &Database, game_id: i64, seconds: i64, notify: bool) {
+    if notify {
+        let _ = app.emit("library-stats-changed", ());
+    }
+    match database.game_milestones(game_id, seconds) {
+        Ok(unlocks) if notify && !unlocks.is_empty() => {
+            achievements::publish(app, Some(game_id), unlocks, true)
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("GameVault milestones: {error}"),
+    }
+}
+
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // All owned handles come from successful Win32 snapshot or process opens.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn same_windows_string(left: &[u16], right: &[u16]) -> bool {
+    left.len() == right.len() && unsafe { CompareStringOrdinal(left, right, true) == CSTR_EQUAL }
+}
+
+fn foreground_pid() -> u32 {
+    let mut pid = 0;
+    unsafe {
+        let window = GetForegroundWindow();
+        if !window.is_invalid() {
+            GetWindowThreadProcessId(window, Some(&mut pid));
+        }
+    }
+    pid
+}
+
+fn idle_ms() -> u32 {
+    let mut input = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetLastInputInfo(&mut input).as_bool() {
+            // LASTINPUTINFO exposes the low 32 bits of the system tick counter.
+            (GetTickCount64() as u32).wrapping_sub(input.dwTime)
+        } else {
+            0
+        }
+    }
+}
+
+struct ProcessMatch {
+    candidate: usize,
+    pid: u32,
+    focused: bool,
+}
+
+#[derive(Default)]
+struct Scan {
+    current_running: bool,
+    current_focused: bool,
+    next: Option<ProcessMatch>,
+}
+
+fn scan_processes(
+    catalog: &[Candidate],
+    path_buffer: &mut Vec<u16>,
+    foreground: u32,
+    current: Option<(i64, u32)>,
+    roms: &HashMap<u32, i64>,
+) -> windows::core::Result<Scan> {
+    let snapshot = OwnedHandle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? });
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut scan = Scan::default();
+    let mut entry_result = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    loop {
+        match entry_result {
+            Ok(()) => {}
+            Err(error) if error.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(scan),
+            Err(error) => return Err(error),
+        }
+        let pid = entry.th32ProcessID;
+        let name = entry
+            .szExeFile
+            .split(|character| *character == 0)
+            .next()
+            .unwrap_or_default();
+        let candidate = match roms.get(&pid) {
+            Some(id) => catalog
+                .iter()
+                .position(|candidate| candidate.game.is_rom && candidate.game.id == *id),
+            None => match_process(catalog, path_buffer, pid, name, current),
+        };
+        if let Some(candidate) = candidate {
+            let game_id = catalog[candidate].game.id;
+            let focused = pid == foreground;
+            if current.is_some_and(|(active_game, _)| active_game == game_id) {
+                scan.current_running |= current == Some((game_id, pid));
+                scan.current_focused |= focused;
+            }
+            if scan.next.as_ref().is_none_or(|next| {
+                (!focused, candidate, pid) < (!next.focused, next.candidate, next.pid)
+            }) {
+                scan.next = Some(ProcessMatch {
+                    candidate,
+                    pid,
+                    focused,
+                });
+            }
+        }
+        entry_result = unsafe { Process32NextW(snapshot.0, &mut entry) };
+    }
+}
+
+fn match_process(
+    catalog: &[Candidate],
+    path_buffer: &mut Vec<u16>,
+    pid: u32,
+    name: &[u16],
+    current: Option<(i64, u32)>,
+) -> Option<usize> {
+    let mut candidates = catalog
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| {
+            !candidate.game.is_rom && same_windows_string(name, &candidate.name)
+        })
+        .peekable();
+    candidates.peek()?;
+
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        // A protected process may only expose its executable name in the snapshot.
+        return candidates
+            .min_by_key(|(_, candidate)| current.is_none_or(|(id, _)| id != candidate.game.id))
+            .map(|(index, _)| index);
+    };
+    let process = OwnedHandle(handle);
+    if path_buffer.is_empty() {
+        path_buffer.resize(32_768, 0);
+    }
+    let mut length = path_buffer.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            process.0,
+            PROCESS_NAME_WIN32,
+            PWSTR(path_buffer.as_mut_ptr()),
+            &mut length,
+        )
+    }
+    .ok()?;
+    let path = &path_buffer[..length as usize];
+    candidates
+        .find(|(_, candidate)| same_windows_string(path, &candidate.path))
+        .map(|(index, _)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_overrides_afk_and_long_ticks_are_clamped() {
+        let mut session = ActiveSession {
+            id: 1,
+            pid: 1,
+            status: TrackingStatus {
+                game_id: 1,
+                title: "Test Game".into(),
+                session_seconds: 0,
+                is_paused: false,
+                started_epoch: 0,
+            },
+            elapsed: Duration::ZERO,
+            last_flush: Instant::now(),
+            finished: false,
+        };
+        session.update(true, 181_000, Duration::from_secs(3_600));
+        assert_eq!(session.status.session_seconds, 5);
+        assert!(!session.status.is_paused);
+
+        session.update(false, 180_001, TICK_INTERVAL);
+        assert_eq!(session.status.session_seconds, 5);
+        assert!(session.status.is_paused);
+
+        session.update(false, 180_000, TICK_INTERVAL);
+        assert_eq!(session.status.session_seconds, 8);
+        assert!(!session.status.is_paused);
+    }
+}

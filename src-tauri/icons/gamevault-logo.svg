@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="indigoGlow" cx="50%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#312E81" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#0B0D14" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="neonGrad" x1="18%" y1="15%" x2="82%" y2="85%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#818CF8" />
+      <stop offset="100%" stop-color="#C084FC" />
+    </linearGradient>
+    <linearGradient id="vaultFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#15192B" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#0D101B" stop-opacity="0.96" />
+    </linearGradient>
+    <filter id="emblemGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="18" flood-color="#6366F1" flood-opacity="0.45" />
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="220" ry="220" fill="#0B0D14" />
+  <circle cx="512" cy="512" r="440" fill="url(#indigoGlow)" />
+  <rect x="18" y="18" width="988" height="988" rx="204" ry="204" fill="none" stroke="#1E2436" stroke-width="16" />
+  <g filter="url(#emblemGlow)">
+    <polygon points="512,164 814,338 814,686 512,860 210,686 210,338" fill="url(#vaultFill)" stroke="url(#neonGrad)" stroke-width="44" stroke-linejoin="round" />
+    <path d="M 464 252 L 512 224 L 560 252" fill="none" stroke="url(#neonGrad)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" opacity="0.7" />
+    <path d="M 464 772 L 512 800 L 560 772" fill="none" stroke="url(#neonGrad)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" opacity="0.7" />
+    <path d="M 456 412 H 352 C 318 412 300 430 300 464 V 560 C 300 594 318 612 352 612 H 456 V 518 H 396" fill="none" stroke="url(#neonGrad)" stroke-width="52" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 544 412 L 630 612 L 716 412" fill="none" stroke="url(#neonGrad)" stroke-width="52" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
