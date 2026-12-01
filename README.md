@@ -1,55 +1,74 @@
-<div align="center">
-  <img src="src-tauri/icons/gamevault-logo.svg" alt="" width="112">
-  <h1>GameVault</h1>
-  <p>A local game library, playtime tracker, and achievement companion for Windows.</p>
-</div>
+<p align="center">
+  <img src="src-tauri/icons/128x128.png" width="96" alt="GameVault Logo" />
+</p>
+<h1 align="center">GameVault</h1>
+<p align="center">A fast, native Windows game library, playtime tracker, and achievement engine built with Rust and Tauri v2.</p>
 
-![Rust](https://img.shields.io/badge/Rust-native-000000?logo=rust)
-![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri)
-![React](https://img.shields.io/badge/React-19-61DAFB?logo=react)
-![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript)
-![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)
-[![MIT License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+<p align="center">
+  <a href="https://github.com/rafaelsousa1909/GameVault/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/rafaelsousa1909/GameVault?style=flat-square&amp;color=8b5cf6" /></a>
+  <a href="https://github.com/rafaelsousa1909/GameVault/releases"><img alt="Total downloads" src="https://img.shields.io/github/downloads/rafaelsousa1909/GameVault/total?style=flat-square&amp;color=06b6d4" /></a>
+  <a href="https://github.com/rafaelsousa1909/GameVault/actions/workflows/release.yml"><img alt="Release build status" src="https://img.shields.io/github/actions/workflow/status/rafaelsousa1909/GameVault/release.yml?style=flat-square" /></a>
+  <img alt="Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4?style=flat-square" />
+  <img alt="Rust and Tauri v2" src="https://img.shields.io/badge/Stack-Rust%20%2B%20Tauri%20v2-24C8D8?style=flat-square" />
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green?style=flat-square" /></a>
+</p>
 
-## Quick Download & Install
+<p align="center">
+  <a href="#download--quick-start">Download</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#build-from-source">Build from Source</a>
+</p>
 
-1. Open [GitHub Releases](https://github.com/rafaelsousa1909/gamevault/releases/latest) and download the Windows x64 `*-setup.exe` under **Assets**.
-2. Run the installer and open **GameVault** from the Start menu. The release also includes a standalone `gamevault.exe` that uses the same local library.
-3. Use **Scan Steam** or **Add Game** to start a library. Close the window to keep tracking in the tray.
+## Download & Quick Start
 
-See the [user guide](docs/USER_GUIDE.md) for first-run setup, SmartScreen, and integration help.
+**[Download GameVault for Windows x64](https://github.com/rafaelsousa1909/GameVault/releases/latest)**
 
-## Key Features
+1. Open **Assets** and download the `GameVault_*_x64-setup.exe` installer. The standalone `gamevault.exe` is also available.
+2. Open GameVault and use **Scan Steam** or **Add Game** to start your library.
+3. Close the window to keep tracking in the tray. Click the tray icon to reopen your library.
 
-- **Tray standby** destroys the main WebView when its window closes. The native tracker keeps running, and an achievement toast creates a temporary WebView only when needed.
-- **Playtime tracking** detects Win32 game processes, records sessions, and accounts for idle time and sleep. Stats include a 26-week heatmap, genre totals, and session averages.
-- **Library and Backlog** search Steam, GOG, and Wikipedia, save games without an executable, link executables later, and cache artwork.
-- **ROM import** supports PCSX2, RPCS3, Dolphin, and Ryujinx. Launch tracked ROMs from GameVault for per-game attribution.
-- **Achievements** combine Steam sync, non-Steam and PSN trophy lookup, a local emulator achievement-file watcher, and GameVault milestones. Unlock notifications use a click-through overlay.
-- **Discord Rich Presence** shares the current game, session time, and public game artwork.
-- **Live personalization** includes theme presets, custom colours, English, European Portuguese, and a first-run setup wizard.
-- **ZIP backup and restore** packages the local database and cached artwork. Restore saves a safety copy of the current database before replacing it.
+**Discord Rich Presence** works with the built-in application ID when the Discord desktop client is running. **Signed automatic updates** are checked through GitHub Releases on startup. When a signed update is available, choose **Update & Restart** to install it.
+
+<details>
+<summary>Windows SmartScreen</summary>
+
+Windows may flag an installer without an Authenticode signature or established download reputation. If you got the file from the official GameVault release and trust it, choose **More info → Run anyway** if Windows offers that option.
+
+</details>
+
+## Features
+
+| | |
+| --- | --- |
+| **Lightweight tray standby**<br>Closing the library destroys its WebView. The native Rust tracker continues in the tray. | **Automatic playtime**<br>Win32 process and foreground tracking accounts for idle time and sleep. Review sessions and a 26-week activity heatmap. |
+| **Multi-source library and ROMs**<br>Search Steam, GOG, and Wikipedia. Add games to your backlog without an executable or launch imported ROMs through PCSX2, RPCS3, Dolphin, or Ryujinx. | **Unified achievements**<br>Sync Steam achievements, look up PSN trophies, watch local emulator achievement files, and track milestones. Unlocks appear in a click-through toast. |
+| **Discord Rich Presence**<br>Share the current game, public game artwork, achievement progress, and elapsed session time. | **Themes, languages, and backups**<br>Customize themes and colours, switch between English and European Portuguese, and export or restore your local library and cached artwork as a ZIP. |
 
 ## Screenshots
 
-The [screenshots folder](docs/screenshots/) is reserved for release screenshots.
+Screenshots have yet to be added to the [gallery folder](docs/screenshots/).
+
+## Architecture
+
+Rust handles tracking, the system tray, and SQLite persistence. Tauri v2 connects the native backend to a React and TypeScript interface built with Vite. [Architecture guide](docs/ARCHITECTURE.md)
 
 ## Build from Source
 
-Use a Windows x64 machine with Node.js 24, pnpm 11, stable Rust for `x86_64-pc-windows-msvc`, Visual Studio Build Tools with **Desktop development with C++**, and the Microsoft Edge WebView2 Runtime. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
+Use Windows x64, Node.js 24, pnpm 11, stable Rust for `x86_64-pc-windows-msvc`, Visual Studio Build Tools with **Desktop development with C++**, and the Microsoft Edge WebView2 Runtime. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
 
 ```powershell
 pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
+To build the NSIS installer with updater artifacts, configure the matching Tauri signing key first. [Tauri updater signing](https://v2.tauri.app/plugin/updater/#signing-updates)
+
 ```powershell
-cargo check --locked --manifest-path src-tauri/Cargo.toml
-cargo test --locked --manifest-path src-tauri/Cargo.toml
-pnpm build
 pnpm tauri build --bundles nsis
 ```
 
-A default release build writes `src-tauri/target/release/gamevault.exe` and the NSIS installer under `src-tauri/target/release/bundle/nsis/`. The app stores its data in `%LOCALAPPDATA%\GameVault`.
+By default, the build writes `src-tauri/target/release/gamevault.exe` and places the installer in `src-tauri/target/release/bundle/nsis/`. GameVault stores user data in `%LOCALAPPDATA%\GameVault`.
 
-[Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
+[User guide](docs/USER_GUIDE.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
