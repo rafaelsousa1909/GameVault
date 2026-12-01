@@ -46,13 +46,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm tauri build --bundles nsis
 
-      - name: Publish installer and standalone executable
+      - name: Prepare updater manifest
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          $exe = Get-Item -LiteralPath 'src-tauri/target/release/gamevault.exe' -ErrorAction Stop
           $installers = @(Get-ChildItem -LiteralPath 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -File)
           if ($installers.Count -ne 1) { throw 'Expected exactly one NSIS setup executable.' }
           $signature = Get-Item -LiteralPath ($installers[0].FullName + '.sig') -ErrorAction Stop
@@ -66,11 +64,17 @@ jobs:
             platforms = @{ 'windows-x86_64' = @{ signature = (Get-Content -Raw $signature.FullName).Trim(); url = $url } }
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'latest.json'
-          $assets = @($exe.FullName, $installers[0].FullName, $signature.FullName, 'latest.json')
-          gh release view "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload "$env:RELEASE_TAG" @assets --clobber --repo "$env:GITHUB_REPOSITORY"
-          } else {
-            gh release create "$env:RELEASE_TAG" @assets --verify-tag --generate-notes --repo "$env:GITHUB_REPOSITORY"
-          }
-          exit $LASTEXITCODE
+
+      - name: Publish Windows release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+            latest.json
+            src-tauri/target/release/gamevault.exe
