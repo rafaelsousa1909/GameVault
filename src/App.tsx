@@ -9,6 +9,7 @@ import { WindowControls } from "./WindowControls";
 import { GameDetails } from "./GameDetails";
 import { Artwork, TrackingBar } from "./LibraryUi";
 import { SteamImport } from "./SteamImport";
+import { XboxImport } from "./XboxImport";
 import { Settings } from "./Settings";
 import { UpdateBanner, useUpdates } from "./Updates";
 import { Onboarding } from "./Onboarding";
@@ -18,7 +19,7 @@ import { applyTheme, type ThemeSettings } from "./theme";
 import { errorText, gameStatuses, playtime, type Game, type GameStatus, type TrackingStatus } from "./library";
 
 type Filter = "All" | GameStatus;
-type Panel = { kind: "add" | "steam" | "settings" };
+type Panel = { kind: "add" | "steam" | "settings" | "xbox" };
 const views = [["library", "Library"], ["stats", "Stats"], ["global", "Global Achievements"]] as const;
 type View = (typeof views)[number][0];
 const filters: Filter[] = ["All", ...gameStatuses];
@@ -199,11 +200,13 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
         tracking={tracking}
         onClose={() => setDetailId(null)}
         onChanged={refreshLibrary}
+        onXboxImport={() => setPanel({kind:"xbox"})}
         onDeleted={() => { navigate("library"); setNotice({ key: "Game deleted." }); void refreshLibrary(); }}
       />}<div hidden={!!game}>{view === "library" ? <main className="library view-enter">
         <div className="library-heading">
           <h1>{t("Library")}</h1>
           <div className="library-actions">
+            <button type="button" onClick={()=>setPanel({kind:"xbox"})}>{t("Import from Xbox")}</button>
             <button type="button" onClick={() => { setNotice(null); setPanel({ kind: "steam" }); }}>{t("Scan Steam")}</button>
             <button className="primary" type="button" onClick={() => { setNotice(null); setPanel({ kind: "add" }); }}>
               <span aria-hidden="true" className="button-plus">+</span> {t("Add Game")}
@@ -263,7 +266,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
                         {item.unlocked_achievements}/{item.total_achievements}
                       </span>
                     )}
-                    {item.exe_path
+                    {item.exe_path || item.total_seconds > 0
                       ? <span className="playtime-badge" aria-label={t("Playtime {time}", { time: playtime(item.total_seconds) })}>{playtime(item.total_seconds)}</span>
                       : <span className="playtime-badge">{t("Not installed")}</span>}
                   </span>
@@ -292,6 +295,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
       {panel?.kind === "steam" && (
         <SteamImport onClose={closePanel} onImported={(count) => showAdded(count === 1 ? "{count} game imported." : "{count} games imported.", count)} />
       )}
+      {panel?.kind === "xbox" && <XboxImport onClose={closePanel} onChanged={refreshLibrary}/>}
     </div>
   );
 }

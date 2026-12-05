@@ -376,6 +376,9 @@ impl Database {
         let Some((Some(game_id), source, ach_title, icon_path, was_unlocked)) = row else {
             return Err("This achievement could not be found.".into());
         };
+        if source == "xbox" {
+            return Err("Xbox achievements are managed through Xbox import.".into());
+        }
         if source == "steam" {
             return Err("Steam achievements are managed through Steam sync.".into());
         }

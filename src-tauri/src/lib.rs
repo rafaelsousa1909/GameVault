@@ -10,6 +10,7 @@ mod roms;
 mod steam;
 mod tracker;
 mod tray;
+mod xbox;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -118,6 +119,7 @@ pub fn run() {
             commands::get_games,
             commands::launch_game,
             commands::get_game_sessions,
+            xbox::xbox_history, xbox::import_xbox_title, xbox::open_xbox_key_page,
             commands::bulk_status,commands::prioritize,commands::merge_entries,commands::import_steam_history,
             commands::delete_game,
             commands::get_tracking_status,

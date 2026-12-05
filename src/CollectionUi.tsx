@@ -103,7 +103,7 @@ export function LibraryList({
                   ? "ROM"
                   : g.steam_app_id
                     ? "Steam"
-                    : g.metadata_source === "GOG"
+                    : g.xbox_linked ? "Xbox" : g.metadata_source === "GOG"
                       ? "GOG"
                       : g.exe_path
                         ? "Windows"
@@ -280,7 +280,7 @@ export function ReleaseNotes({ firstRun }: { firstRun: boolean }) {
         if (!active) return;
         if (firstRun) localStorage.setItem("release-notes-seen", v);
         else if (
-          v === "0.2.0" &&
+          v === "0.3.0" &&
           localStorage.getItem("release-notes-seen") !== v
         )
           setVersion(v);
@@ -298,9 +298,7 @@ export function ReleaseNotes({ firstRun }: { firstRun: boolean }) {
           {t("What's new")} · {version}
         </strong>
         <ul>
-          <li>{t("Use List view to change several games at once.")}</li>
-          <li>{t("Pick three backlog games for Up next.")}</li>
-          <li>{t("Import Steam time or merge duplicates in game details.")}</li>
+          <li>{t("Import games, hours and achievements from your Xbox play history.")}</li>
         </ul>
       </div>
       <button

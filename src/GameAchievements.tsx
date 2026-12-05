@@ -22,6 +22,7 @@ export type Achievement = {
 const filters = ["All", "Unlocked", "Locked"] as const;
 const sourceNames: Record<string, string> = {
   steam: "Steam",
+  xbox: "Xbox",
   psn: "PSN",
   community: "Community",
   local_emu: "Local emulator",
@@ -58,6 +59,7 @@ export function AchievementCard({
     onToggleUnlocked &&
     achievement.game_id !== null &&
     achievement.source !== "steam" &&
+    achievement.source !== "xbox" &&
     achievement.source !== "milestone",
   );
   const title = isMilestone ? text(achievement.title) : achievement.title;
@@ -155,10 +157,11 @@ export function AchievementProgress({ unlocked, total }: { unlocked: number; tot
 }
 
 export function GameAchievements({
-  gameId, game, collection,
+  gameId, game, collection, onXboxImport,
 }: {
   gameId: number;
   game?: Game;
+  onXboxImport?: () => void;
   collection: ReturnType<typeof useGameAchievements>;
 }) {
   const { t, errorMessage, text,locale } = useI18n();
@@ -175,7 +178,7 @@ export function GameAchievements({
   const hasExternalEntries = gameEntries.some((item) => item.source !== "milestone");
 
   useEffect(() => {
-    if (!game || game.steam_app_id !== null || game.achievements_checked || !achievements || hasExternalEntries) {
+    if (!game || game.xbox_linked || game.steam_app_id !== null || game.achievements_checked || !achievements || hasExternalEntries) {
       return;
     }
     if (autoCheckedRef.current === gameId) return;
@@ -251,7 +254,8 @@ export function GameAchievements({
             </button>
           ))}
         </div>
-        <button type="button" onClick={() => void sync()} disabled={syncing}>{syncing ? t("Syncing…") : t("Sync Achievements")}</button>
+        {game?.xbox_linked && <button type="button" onClick={onXboxImport}>{t("Import from Xbox")}</button>}
+        {(!game?.xbox_linked || isSteam) && <button type="button" onClick={() => void sync()} disabled={syncing}>{syncing ? t("Syncing…") : t("Sync Achievements")}</button>}
       </div>
       {showUnavailableBanner && (
         <div className="achievement-info-banner" role="status">

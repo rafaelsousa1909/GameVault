@@ -116,6 +116,13 @@ impl AchievementEngine {
         automatic: bool,
     ) -> Result<usize, String> {
         let _game = metadata.lock_game(game_id).await;
+        if database.xbox_only(game_id)? {
+            return if automatic {
+                Ok(0)
+            } else {
+                Err("Xbox achievements are managed through Xbox import.".into())
+            };
+        }
         let observer = database.clone();
         let result=async {
         let reader = database.clone();

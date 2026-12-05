@@ -5,6 +5,7 @@ mod backlog;
 mod collection;
 mod preferences;
 mod stats;
+mod xbox;
 pub(crate) use achievements::{Achievement, AchievementWrite, IntegrationSettings, Unlock};
 pub(crate) use preferences::ThemeSettings;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -46,6 +47,7 @@ pub(crate) struct Game {
     next_rank: Option<i64>,
     steam_prior: Option<i64>,
     sync_at: Option<String>,
+    xbox_linked: bool,
     sync_issue: Option<String>,
     rom_path: Option<String>,
     description: Option<String>,
@@ -343,7 +345,8 @@ impl Database {
                         (SELECT COUNT(*) FROM achievements WHERE game_id = games.id),
                         COALESCE(metadata_source, CASE WHEN steam_app_id IS NOT NULL THEN 'Steam' END),
                         COALESCE(achievements_checked, 0) <> 0,
-                        CASE WHEN json_valid(launch_args) THEN json_extract(launch_args,'$[#-1]') END, next_rank,steam_prior,sync_at,sync_issue
+                        CASE WHEN json_valid(launch_args) THEN json_extract(launch_args,'$[#-1]') END, next_rank,steam_prior,sync_at,sync_issue,
+                        EXISTS(SELECT 1 FROM xbox_titles WHERE game_id=games.id)
                  FROM games ORDER BY last_played DESC, created_at DESC, id DESC",
             )
             .map_err(|error| error.to_string())?;
@@ -370,6 +373,7 @@ impl Database {
                     steam_prior: row.get(21)?,
                     sync_at: row.get(22)?,
                     sync_issue: row.get(23)?,
+                    xbox_linked: row.get(24)?,
                     description: row.get(11)?,
                     genres: row
                         .get::<_, Option<String>>(12)?

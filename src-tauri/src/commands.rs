@@ -1174,7 +1174,7 @@ pub(crate) async fn edit_game(
     Ok(())
 }
 
-fn library_only(window: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn library_only(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
         Ok(())
     } else {

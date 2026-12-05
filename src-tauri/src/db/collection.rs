@@ -119,6 +119,11 @@ impl Database {
             params![keep, remove],
         )
         .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE xbox_titles SET game_id=?1 WHERE game_id=?2",
+            params![keep, remove],
+        )
+        .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM games WHERE id=?1", [remove])
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;

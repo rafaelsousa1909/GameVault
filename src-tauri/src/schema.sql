@@ -44,3 +44,12 @@ CREATE TABLE IF NOT EXISTS session_days (
 );
 
 CREATE INDEX IF NOT EXISTS sessions_game_started ON sessions (game_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS xbox_titles (
+    account TEXT NOT NULL,
+    title_id INTEGER NOT NULL,
+    game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+    minutes INTEGER,
+    PRIMARY KEY (account, title_id)
+);
+CREATE INDEX IF NOT EXISTS xbox_titles_game ON xbox_titles(game_id);

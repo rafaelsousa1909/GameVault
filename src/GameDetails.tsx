@@ -18,7 +18,7 @@ function formatDate(value: string, formatter: Intl.DateTimeFormat) {
 }
 
 export function GameDetails({
-  game, games, backLabel, tracking, onClose, onChanged, onDeleted,
+  game, games, backLabel, tracking, onClose, onChanged, onDeleted, onXboxImport,
 }: {
   game: Game;
   games: Game[];
@@ -27,6 +27,7 @@ export function GameDetails({
   onClose: () => void;
   onChanged: () => Promise<void>;
   onDeleted: () => void;
+  onXboxImport: () => void;
 }) {
   const { t, text, locale, errorMessage } = useI18n();
   const sessionDate = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
@@ -210,7 +211,7 @@ export function GameDetails({
         <button type="button" aria-pressed={tab === "sessions"} onClick={() => setTab("sessions")}>{t("Sessions")}</button>
       </div>
       {tab === "achievements" && (
-        <div className="detail-body view-enter"><GameAchievements gameId={game.id} game={game} collection={collection} /></div>
+        <div className="detail-body view-enter"><GameAchievements gameId={game.id} game={game} collection={collection} onXboxImport={onXboxImport} /></div>
       )}
       {tab === "sessions" && <div className="detail-body view-enter">
         <section className="detail-section" aria-labelledby="sessions-title">

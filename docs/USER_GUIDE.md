@@ -14,6 +14,12 @@ Use **Scan Steam** to find installed games, or **Add Game → Installed Game (.e
 - **Import Steam playtime** uses the SteamID64 and API key in Settings. It imports the difference between Steam's lifetime total and the time already in GameVault once per game. Future sessions continue to count locally.
 - Right-click the tray icon during play to see the current game and pause tracking until the process exits, or resume earlier from the same menu.
 
+## Xbox import
+
+For Xbox, choose **Library → Import from Xbox**. Use **Get an OpenXBL key** to sign in to the third-party service with your Xbox account, then paste your personal API key into GameVault. Choose **Load Xbox history**, select games and import. The list comes from play history, so purchased games you have never launched may be absent. The key stays in memory for the duration of the dialog.
+
+Repeat the import to refresh hours and achievements. GameVault matches the Xbox account and title ID. A missing statistic leaves the existing time intact. The game total uses the higher of the Xbox lifetime time and the existing total to avoid counting the same play twice. Partial results appear beside each game and can be retried.
+
 ## Steam achievements
 
 1. Sign in to Steam in your browser and open the [Steam Web API key page](https://steamcommunity.com/dev/apikey).

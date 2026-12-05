@@ -21,6 +21,7 @@ export type Game = {
   next_rank: number | null;
   steam_prior: number | null;
   sync_at: string | null;
+  xbox_linked: boolean;
   sync_issue: string | null;
   description: string | null;
   genres: string[];
