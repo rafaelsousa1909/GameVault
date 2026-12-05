@@ -17,6 +17,8 @@ export function RomImport({ locked, onBusy, onImported }: {
   const [executable, setExecutable] = useState("");
   const [folder, setFolder] = useState("");
   const [importing, setImporting] = useState(false);
+  const [preview, setPreview] = useState<[string,string][] | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
   const [empty, setEmpty] = useState(false);
   const [error, setError] = useState("");
 
@@ -34,7 +36,7 @@ export function RomImport({ locked, onBusy, onImported }: {
       const path = kind === "executable"
         ? await chooseExecutable(executable || undefined)
         : await open({ title: t("Select a ROM folder"), directory: true, multiple: false, defaultPath: folder || undefined });
-      if (path) (kind === "executable" ? setExecutable : setFolder)(path);
+      if (path) { setPreview(null); (kind === "executable" ? setExecutable : setFolder)(path); }
     });
   }
 
@@ -42,7 +44,14 @@ export function RomImport({ locked, onBusy, onImported }: {
     return run(async () => {
       setImporting(true);
       try {
-        const count = await invoke<number>("import_roms", { emulator, executable, folder });
+        if (!preview) {
+          const rows = await invoke<[string,string][]>("scan_roms", { emulator, executable, folder });
+          setPreview(rows);
+          setSelected(rows.map(([,path]) => path));
+          setEmpty(!rows.length);
+          return;
+        }
+        const count = await invoke<number>("import_roms", { emulator, executable, folder, selected });
         if (count > 0) onImported(count);
         else setEmpty(true);
       } finally { setImporting(false); }
@@ -58,6 +67,7 @@ export function RomImport({ locked, onBusy, onImported }: {
         <span>{t("Emulator preset")}</span>
         <select value={emulator} disabled={locked} onChange={(event) => {
           setEmulator(event.target.value as Emulator);
+          setPreview(null);
           setExecutable("");
           setEmpty(false);
         }}>
@@ -78,11 +88,16 @@ export function RomImport({ locked, onBusy, onImported }: {
           <button type="button" disabled={locked} onClick={() => void pick("folder")}>{t("Browse")}</button>
         </div>
       </div>
+      {preview && <ul className="steam-list rom-preview">{preview.map(([title,path]) => <li key={path}>
+        <label><input type="checkbox" checked={selected.includes(path)} disabled={locked}
+          onChange={event => setSelected(event.target.checked ? [...selected,path] : selected.filter(item => item !== path))} />
+          <span>{title}<small className="selectable">{path}</small></span></label>
+      </li>)}</ul>}
       {empty && <p className="muted" role="status">{t("No new ROMs were found for this emulator.")}</p>}
       {error && <p className="error" title={error} role="alert">{errorMessage(error)}</p>}
       <footer className="dialog-actions">
-        <button className="primary" disabled={locked || !executable || !folder}>
-          {importing ? t("Importing…") : t("Scan and import ROMs")}
+        <button className="primary" disabled={locked || !executable || !folder || (preview !== null && !selected.length)}>
+          {importing ? t("Importing…") : preview ? t("Import selected ROMs") : t("Scan ROM folder")}
         </button>
       </footer>
     </form>

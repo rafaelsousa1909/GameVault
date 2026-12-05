@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { CloseButton, Modal } from "./LibraryUi";
 import { chooseExecutable, errorText, type SteamInstall } from "./library";
 
+import { importSteamRows } from "./steamRows";
+
 type SteamRow = SteamInstall & { selected: boolean };
 
 export function SteamImport({
@@ -52,26 +54,14 @@ export function SteamImport({
     if (selected.length === 0 || locked) return;
     setImporting(true);
     setError("");
-    const saved = new Set<number>();
-    const failures: string[] = [];
-    for (const game of selected) {
-      try {
-        await invoke<number>("add_game", {
-          title: game.title,
-          exePath: game.exe_path,
-          status: "Playing",
-          steamAppId: game.steam_app_id,
-        });
-        saved.add(game.steam_app_id);
-      } catch (reason) {
-        failures.push(`${game.title} — ${errorText(reason)}`);
-      }
-    }
+    const { saved, failures, remaining } = await importSteamRows(games ?? [], game =>
+      invoke<number>("add_game", {
+        title: game.title, exePath: game.exe_path, status: "Playing", steamAppId: game.steam_app_id,
+      }));
     setImporting(false);
     setError(failures.join("\n"));
     if (saved.size > 0) {
       onImported(saved.size);
-      const remaining = games?.filter((game) => !saved.has(game.steam_app_id)) ?? [];
       setGames(remaining);
       if (remaining.length === 0) onClose();
     }

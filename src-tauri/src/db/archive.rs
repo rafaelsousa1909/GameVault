@@ -12,6 +12,7 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 const PENDING: &str = "restore-pending";
 const DATABASE: &str = "vault.db";
+const MAX_ENTRIES: usize = 25_000;
 const MAX_DATABASE: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_IMAGE: u64 = 64 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 8 * 1024 * 1024 * 1024;
@@ -46,6 +47,13 @@ pub(crate) fn export(database: &Database, directory: &Path, destination: &Path) 
         }
         connection.backup(MAIN_DB, snapshot.path(), None)?;
     }
+    {
+        let copy = Connection::open(snapshot.path())?;
+        copy.execute_batch(
+            "PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
+            DELETE FROM settings WHERE key IN ('steam_api_key','rawg_api_key'); VACUUM;",
+        )?;
+    }
     let mut temporary = NamedTempFile::new_in(parent)?;
     {
         let mut zip = ZipWriter::new(temporary.as_file_mut());
@@ -53,7 +61,8 @@ pub(crate) fn export(database: &Database, directory: &Path, destination: &Path) 
             .compression_method(CompressionMethod::Deflated)
             .large_file(true);
         zip.start_file(DATABASE, compressed)?;
-        io::copy(&mut File::open(snapshot.path())?, &mut zip)?;
+        let mut total = copy_entry(snapshot.path(), &mut zip, MAX_DATABASE)?;
+        let mut entries = 1;
         for kind in ["artwork", "achievements"] {
             let root = directory.join("cache").join(kind);
             if !root.is_dir() {
@@ -74,7 +83,11 @@ pub(crate) fn export(database: &Database, directory: &Path, destination: &Path) 
                     continue;
                 }
                 zip.start_file(name, SimpleFileOptions::default())?;
-                io::copy(&mut File::open(entry.path())?, &mut zip)?;
+                entries += 1;
+                if entries > MAX_ENTRIES {
+                    return Err("The backup archive is too large.".into());
+                }
+                total += copy_entry(entry.path(), &mut zip, MAX_IMAGE.min(MAX_ARCHIVE - total))?;
             }
         }
         zip.finish()?;
@@ -84,9 +97,17 @@ pub(crate) fn export(database: &Database, directory: &Path, destination: &Path) 
     Ok(())
 }
 
+fn copy_entry(path: &Path, output: &mut impl io::Write, limit: u64) -> Result<u64> {
+    let count = io::copy(&mut File::open(path)?.take(limit + 1), output)?;
+    if count > limit {
+        return Err("The backup archive is too large.".into());
+    }
+    Ok(count)
+}
+
 pub(crate) fn stage(directory: &Path, source: &Path) -> Result<()> {
     let mut archive = ZipArchive::new(File::open(source)?)?;
-    if archive.len() > 25_000 {
+    if archive.len() > MAX_ENTRIES {
         return Err("The backup archive is too large.".into());
     }
     let stage = TempDir::new_in(directory)?;
@@ -276,6 +297,14 @@ mod tests {
             .add_game("Original", r"C:\Games\Original.exe", "Playing", None)
             .unwrap();
         original.save_language("pt").unwrap();
+        original
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO settings (key,value)
+            VALUES ('steam_api_key','fixture-steam'),('rawg_api_key','fixture-rawg')",
+            )
+            .unwrap();
         let session = original.start_session(id).unwrap().unwrap();
         original.flush_session(session, 90, true).unwrap();
         let art = source
@@ -304,6 +333,18 @@ mod tests {
         assert!(restore(&live, target.path()).unwrap());
         assert!(!restore(&live, target.path()).unwrap());
         assert_eq!(live.language().unwrap(), "pt");
+        assert!(original.rawg_api_key().unwrap().is_some());
+        assert_eq!(
+            live.connection()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM settings WHERE key IN ('steam_api_key','rawg_api_key')",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
         assert_eq!(live.game_sessions(id).unwrap()[0].duration_seconds, 90);
         let games = live.games().unwrap();
         assert_eq!(games[0].title, "Original");
@@ -322,6 +363,14 @@ mod tests {
             .query_row("SELECT title FROM games", [], |row| row.get(0))
             .unwrap();
         assert_eq!(title, "Local");
+    }
+
+    #[test]
+    fn export_accepts_exact_limit_and_rejects_one_more_byte() {
+        let file = NamedTempFile::new().unwrap();
+        fs::write(file.path(), b"12345").unwrap();
+        assert_eq!(copy_entry(file.path(), &mut io::sink(), 5).unwrap(), 5);
+        assert!(copy_entry(file.path(), &mut io::sink(), 4).is_err());
     }
 
     #[test]

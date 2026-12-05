@@ -115,21 +115,39 @@ struct ActiveSession {
     pid: u32,
     status: TrackingStatus,
     elapsed: Duration,
+    daily: HashMap<String, i64>,
     last_flush: Instant,
     finished: bool,
 }
 
 impl ActiveSession {
-    fn update(&mut self, focused: bool, idle_ms: u32, elapsed: Duration) {
+    fn update(
+        &mut self,
+        focused: bool,
+        idle_ms: u32,
+        elapsed: Duration,
+        now: chrono::DateTime<chrono::Local>,
+    ) {
         self.status.is_paused = !focused && idle_ms > AFK_THRESHOLD_MS;
         if !self.status.is_paused {
+            let previous = self.status.session_seconds;
             self.elapsed += elapsed.min(MAX_TICK);
             self.status.session_seconds = self.elapsed.as_secs();
+            let delta = self.status.session_seconds - previous;
+            for offset in 1..=delta {
+                let day = (now - chrono::Duration::seconds(offset as i64)).date_naive();
+                *self.daily.entry(day.to_string()).or_default() += 1;
+            }
         }
     }
 
     fn flush(&self, database: &Database, finished: bool) -> Result<(), String> {
-        database.flush_session(self.id, self.status.session_seconds as i64, finished)
+        database.flush_session_days(
+            self.id,
+            self.status.session_seconds as i64,
+            finished,
+            &self.daily,
+        )
     }
 }
 
@@ -270,19 +288,18 @@ impl Worker {
             &roms,
         )
         .map_err(|error| error.to_string())?;
-        let focused_rom = scan.next.as_ref().is_some_and(|process| {
-            process.focused
-                && self.catalog[process.candidate].game.is_rom
-                && current
-                    .is_some_and(|(active, _)| active != self.catalog[process.candidate].game.id)
-        });
-        if scan.current_running && !focused_rom {
+        let focused_game = scan
+            .next
+            .as_ref()
+            .filter(|p| p.focused)
+            .map(|p| self.catalog[p.candidate].game.id);
+        if keep_session(scan.current_running, current.map(|p| p.0), focused_game) {
             let session = self
                 .active
                 .as_mut()
                 .expect("a running session already exists");
             let idle = if scan.current_focused { 0 } else { idle_ms() };
-            session.update(scan.current_focused, idle, elapsed);
+            session.update(scan.current_focused, idle, elapsed, chrono::Local::now());
             if let Some(status) = self.status.lock().expect("tracker status lock").as_mut() {
                 status.session_seconds = session.status.session_seconds;
                 status.is_paused = session.status.is_paused;
@@ -335,6 +352,7 @@ impl Worker {
                     pid: process.pid,
                     status,
                     elapsed: Duration::ZERO,
+                    daily: HashMap::new(),
                     last_flush: now,
                     finished: false,
                 });
@@ -421,6 +439,10 @@ fn idle_ms() -> u32 {
             0
         }
     }
+}
+
+fn keep_session(running: bool, active: Option<i64>, focused: Option<i64>) -> bool {
+    running && (focused.is_none() || focused == active)
 }
 
 struct ProcessMatch {
@@ -536,6 +558,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn focus_switches_between_two_running_games() {
+        assert!(!keep_session(true, Some(1), Some(2)));
+        assert!(keep_session(true, Some(2), Some(2)));
+        assert!(keep_session(true, Some(2), None));
+        assert!(!keep_session(true, Some(2), Some(1)));
+    }
+
+    #[test]
     fn focus_overrides_afk_and_long_ticks_are_clamped() {
         let mut session = ActiveSession {
             id: 1,
@@ -548,18 +578,25 @@ mod tests {
                 started_epoch: 0,
             },
             elapsed: Duration::ZERO,
+            daily: HashMap::new(),
             last_flush: Instant::now(),
             finished: false,
         };
-        session.update(true, 181_000, Duration::from_secs(3_600));
+        use chrono::TimeZone;
+        let midnight = chrono::Local
+            .with_ymd_and_hms(2026, 2, 12, 0, 0, 2)
+            .unwrap();
+        session.update(true, 181_000, Duration::from_secs(3_600), midnight);
+        assert_eq!(session.daily["2026-02-11"], 3);
+        assert_eq!(session.daily["2026-02-12"], 2);
         assert_eq!(session.status.session_seconds, 5);
         assert!(!session.status.is_paused);
 
-        session.update(false, 180_001, TICK_INTERVAL);
+        session.update(false, 180_001, TICK_INTERVAL, midnight);
         assert_eq!(session.status.session_seconds, 5);
         assert!(session.status.is_paused);
 
-        session.update(false, 180_000, TICK_INTERVAL);
+        session.update(false, 180_000, TICK_INTERVAL, midnight);
         assert_eq!(session.status.session_seconds, 8);
         assert!(!session.status.is_paused);
     }

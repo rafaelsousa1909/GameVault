@@ -54,6 +54,7 @@ export function BackupSettings() {
   return (
     <section className="settings-section general-section" aria-labelledby="backup-heading">
       <h3 id="backup-heading">{t("Backup")}</h3>
+      <p>{t("Enter Steam and RAWG keys again after restoring a new backup.")}</p>
       <div className="integration-actions">
         <button type="button" disabled={busy || source !== null} onClick={() => void exportBackup()}>{t("Export Backup")}</button>
         <button type="button" disabled={busy || source !== null} onClick={() => void selectBackup()}>{t("Restore Backup")}</button>

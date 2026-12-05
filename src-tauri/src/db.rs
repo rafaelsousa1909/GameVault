@@ -42,6 +42,7 @@ pub(crate) struct Game {
     steam_app_id: Option<i64>,
     metadata_source: Option<String>,
     achievements_checked: bool,
+    rom_path: Option<String>,
     description: Option<String>,
     genres: Vec<String>,
     developer: Option<String>,
@@ -264,12 +265,12 @@ impl Database {
         if total_seconds.is_some_and(|seconds| !(0..=9_007_199_254_740_991).contains(&seconds)) {
             return Err("Enter a valid nonnegative playtime.".into());
         }
-        self.update_game(game_id, Some(title), path, total_seconds)
+        self.update_game(game_id, Some(title), path, total_seconds, false)
     }
 
     pub fn link_game_executable(&self, game_id: i64, path: &str) -> Result<(), String> {
         executable_name(path)?;
-        self.update_game(game_id, None, path, None)
+        self.update_game(game_id, None, path, None, true)
     }
 
     fn update_game(
@@ -278,6 +279,7 @@ impl Database {
         title: Option<&str>,
         path: &str,
         total_seconds: Option<i64>,
+        require_unlinked: bool,
     ) -> Result<(), String> {
         let path = (!path.is_empty()).then_some(path);
         let name = path.map(executable_name).transpose()?;
@@ -301,8 +303,8 @@ impl Database {
                      status = CASE WHEN ?4 IS NOT NULL AND COALESCE(exe_path, '') = ''
                          AND status = 'Backlog' THEN 'Playing' ELSE status END,
                      total_seconds = COALESCE(?5, total_seconds)
-                 WHERE id = ?1 AND (?2 IS NOT NULL OR COALESCE(exe_path, '') = '')",
-                params![game_id, title, name, path, total_seconds],
+                 WHERE id = ?1 AND (NOT ?6 OR COALESCE(exe_path,'')='')",
+                params![game_id, title, name, path, total_seconds, require_unlinked],
             )
             .map_err(|error| error.to_string())?;
         if changed == 0 {
@@ -324,7 +326,8 @@ impl Database {
                         (SELECT COUNT(*) FROM achievements WHERE game_id = games.id AND unlocked = 1),
                         (SELECT COUNT(*) FROM achievements WHERE game_id = games.id),
                         COALESCE(metadata_source, CASE WHEN steam_app_id IS NOT NULL THEN 'Steam' END),
-                        COALESCE(achievements_checked, 0) <> 0
+                        COALESCE(achievements_checked, 0) <> 0,
+                        CASE WHEN json_valid(launch_args) THEN json_extract(launch_args,'$[#-1]') END
                  FROM games ORDER BY last_played DESC, created_at DESC, id DESC",
             )
             .map_err(|error| error.to_string())?;
@@ -346,6 +349,7 @@ impl Database {
                     steam_app_id: row.get(10)?,
                     metadata_source: row.get(17)?,
                     achievements_checked: row.get(18)?,
+                    rom_path: row.get(19)?,
                     description: row.get(11)?,
                     genres: row
                         .get::<_, Option<String>>(12)?
@@ -676,6 +680,73 @@ impl Database {
         Ok(())
     }
 
+    pub fn change_session(
+        &self,
+        game: i64,
+        session: i64,
+        seconds: Option<i64>,
+    ) -> Result<(), String> {
+        if seconds.is_some_and(|s| !(0..=9_007_199_254_740_991).contains(&s)) {
+            return Err("Enter a valid nonnegative playtime.".into());
+        }
+        let mut connection = self.connection()?;
+        let tx = connection.transaction().map_err(|e| e.to_string())?;
+        let previous: i64 = tx.query_row("SELECT duration_seconds FROM sessions WHERE id=?1 AND game_id=?2 AND ended_at IS NOT NULL",
+            params![session,game], |r| r.get(0)).map_err(|_| "Select a finished session.".to_string())?;
+        let delta = seconds.unwrap_or(0) - previous;
+        if let Some(duration) = seconds {
+            // Keep the earliest recorded activity when shortening a session.
+            tx.execute("WITH totals AS MATERIALIZED (SELECT day, SUM(seconds) OVER (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS elapsed,
+                    MAX(day) OVER () AS last FROM session_days WHERE session_id=?1)
+                UPDATE session_days SET seconds=CASE WHEN day=(SELECT last FROM totals LIMIT 1) AND ?3>0 THEN seconds+?3
+                    ELSE MAX(0, seconds-MAX(0,(SELECT elapsed FROM totals WHERE totals.day=session_days.day)-?2)) END WHERE session_id=?1",
+                params![session,duration,delta]).map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE sessions SET duration_seconds=?2 WHERE id=?1",
+                params![session, duration],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute("DELETE FROM sessions WHERE id=?1", [session])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "UPDATE games SET total_seconds=MAX(0,total_seconds+?2) WHERE id=?1",
+            params![game, delta],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn relocate_file(&self, game: i64, file: &str, rom: bool) -> Result<(), String> {
+        let path = Path::new(file);
+        if !path.is_absolute() || !path.is_file() {
+            return Err("Select an existing file.".into());
+        }
+        if rom {
+            let (_, args) = self.launch_configuration(game)?;
+            let previous = args.ok_or("Select a ROM game.")?;
+            let mut args: Vec<String> =
+                serde_json::from_str(&previous).map_err(|e| e.to_string())?;
+            let last = args.last_mut().ok_or("Select a ROM game.")?;
+            *last = file.to_owned();
+            let updated = serde_json::to_string(&args).map_err(|e| e.to_string())?;
+            let changed = self
+                .connection()?
+                .execute(
+                    "UPDATE games SET launch_args=?2 WHERE id=?1 AND launch_args=?3",
+                    params![game, updated, previous],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed == 0 {
+                return Err("The game configuration changed.".into());
+            }
+            Ok(())
+        } else {
+            self.update_game(game, None, file, None, false)
+        }
+    }
+
     pub fn delete_game(&self, id: i64) -> Result<(), String> {
         let connection = self.connection()?;
         connection
@@ -741,16 +812,32 @@ impl Database {
         Ok(Some(session_id))
     }
 
-    pub fn flush_session(
+    #[cfg(test)]
+    pub fn flush_session(&self, id: i64, seconds: i64, finished: bool) -> Result<(), String> {
+        self.flush_session_days(id, seconds, finished, &Default::default())
+    }
+
+    pub fn flush_session_days(
         &self,
         session_id: i64,
         seconds: i64,
         finished: bool,
+        days: &std::collections::HashMap<String, i64>,
     ) -> Result<(), String> {
         let mut connection = self.connection()?;
         let transaction = connection
             .transaction()
             .map_err(|error| error.to_string())?;
+        for (day, duration) in days {
+            transaction
+                .execute(
+                    "INSERT INTO session_days (session_id,day,seconds)
+                SELECT id,?2,?3 FROM sessions WHERE id=?1 AND ended_at IS NULL
+                ON CONFLICT(session_id,day) DO UPDATE SET seconds=excluded.seconds",
+                    params![session_id, day, duration],
+                )
+                .map_err(|e| e.to_string())?;
+        }
         // Derive the increment from the committed duration so retries cannot count it twice.
         transaction
             .execute(

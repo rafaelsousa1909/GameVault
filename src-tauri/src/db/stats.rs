@@ -73,10 +73,13 @@ fn library_stats(connection: &Connection, now: &str) -> rusqlite::Result<Library
            SELECT date(?1, 'localtime', '-181 days')
            UNION ALL SELECT date(day, '+1 day') FROM calendar WHERE day < date(?1, 'localtime')
          ), activity AS (
-           SELECT date(started_at, 'localtime') AS day, TOTAL(duration_seconds) AS seconds
-           FROM sessions WHERE duration_seconds > 0
+           SELECT day, SUM(seconds) AS seconds FROM (
+           SELECT day, seconds FROM session_days WHERE day BETWEEN date(?1, 'localtime', '-181 days') AND date(?1, 'localtime')
+           UNION ALL SELECT date(started_at, 'localtime') AS day, duration_seconds AS seconds
+           FROM sessions WHERE duration_seconds > 0 AND NOT EXISTS
+             (SELECT 1 FROM session_days WHERE session_id = sessions.id)
              AND date(started_at, 'localtime') BETWEEN date(?1, 'localtime', '-181 days') AND date(?1, 'localtime')
-           GROUP BY date(started_at, 'localtime')
+           ) GROUP BY day
          )
          SELECT calendar.day, COALESCE(activity.seconds,0.0) FROM calendar
          LEFT JOIN activity USING(day) ORDER BY calendar.day",
@@ -144,6 +147,26 @@ mod tests {
         assert_eq!(stats.total_seconds, 0);
         assert!(stats.top_games.is_empty());
         assert!(unlocks.iter().any(|entry| entry.title == "Collector"));
+    }
+
+    #[test]
+    fn session_edits_keep_daily_counts_and_game_total_in_sync() {
+        let db = Database::open_file(Path::new(":memory:")).unwrap();
+        let id = db
+            .add_game("Game", r"C:\Games\Game.exe", "Playing", None)
+            .unwrap();
+        let session = db.start_session(id).unwrap().unwrap();
+        assert!(db.change_session(id, session, None).is_err());
+        let days = [("2026-03-14".into(), 600), ("2026-03-15".into(), 1800)].into();
+        db.flush_session_days(session, 2400, true, &days).unwrap();
+        db.change_session(id, session, Some(900)).unwrap();
+        let stats = library_stats(&db.connection().unwrap(), "2026-03-15T12:00:00Z").unwrap();
+        assert_eq!(stats.total_seconds, 900);
+        assert_eq!(stats.daily_activity[12].total_seconds, 600);
+        assert_eq!(stats.daily_activity[13].total_seconds, 300);
+        db.change_session(id, session, None).unwrap();
+        assert_eq!(db.games().unwrap()[0].total_seconds, 0);
+        assert!(db.game_sessions(id).unwrap().is_empty());
     }
 
     #[test]

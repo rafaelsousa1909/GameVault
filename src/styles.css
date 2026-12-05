@@ -265,6 +265,12 @@ dialog::backdrop { background: var(--backdrop-scrim); }
 .steam-errors { white-space: pre-line; font-size: 14px; margin-bottom: 10px; }
 .steam-list, .match-list, .genres { list-style: none; padding: 0; margin: 0; }
 .steam-list li { display: flex; justify-content: space-between; align-items: center; min-width: 0; gap: 10px; padding: 10px 0; }
+.rom-preview { max-height: 36vh; overflow-y: auto; }
+.rom-preview label { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.rom-preview small { display: block; overflow-wrap: anywhere; color: var(--text-muted); }
+.sessions td:last-child input { width: 7em; }
+.sessions td:last-child button { margin: 2px; }
+.game-detail .sessions td:last-child { white-space: normal; }
 .steam-list li + li { border-top: 1px solid var(--border-subtle); }
 .steam-game { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
 .steam-game input { margin: 0; min-height: auto; accent-color: var(--accent-primary); }

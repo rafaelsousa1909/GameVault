@@ -36,4 +36,11 @@ CREATE TABLE IF NOT EXISTS achievements (
     unlocked_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS session_days (
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    seconds INTEGER NOT NULL,
+    PRIMARY KEY (session_id, day)
+);
+
 CREATE INDEX IF NOT EXISTS sessions_game_started ON sessions (game_id, started_at DESC);

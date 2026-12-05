@@ -1,4 +1,5 @@
 import { useI18n } from "./i18n";
+import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, type FormEvent } from "react";
 import { CatalogResultList, ManualGameForm } from "./CatalogSearch";
@@ -29,10 +30,12 @@ export function GameDetails({
   const [history, setHistory] = useState<GameSession[] | null>(null);
   const [tab, setTab] = useState<"overview" | "achievements" | "sessions">("overview");
   const [editing, setEditing] = useState(false);
+  const [editSession, setEditSession] = useState<{id:number; duration:string; removing:boolean} | null>(null);
+  const [historyRevision, setHistoryRevision] = useState(0);
   const [historyError, setHistoryError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState<"search" | "metadata" | "status" | "delete" | "link" | null>(null);
+  const [busy, setBusy] = useState<"search" | "metadata" | "status" | "delete" | "session" | "link" | null>(null);
   const [matching, setMatching] = useState(false);
   const [manualMatch, setManualMatch] = useState(false);
   const [search, setSearch] = useState(game.title);
@@ -80,7 +83,7 @@ export function GameDetails({
       (reason: unknown) => { if (active) setHistoryError(errorText(reason)); },
     );
     return () => { active = false; };
-  }, [game.id, historyVersion, tab]);
+  }, [game.id, historyVersion, historyRevision, tab]);
 
   async function runAction(action: NonNullable<typeof busy>, work: () => Promise<void>) {
     setBusy(action);
@@ -93,6 +96,19 @@ export function GameDetails({
     } finally {
       setBusy(null);
     }
+  }
+
+  function saveSession() {
+    if (!editSession) return;
+    void runAction("session", async () => {
+      const seconds = editSession.removing ? null : Number(editSession.duration);
+      if (seconds !== null && (!editSession.duration.trim() || !Number.isSafeInteger(seconds) || seconds < 0))
+        throw new Error("Enter a valid nonnegative playtime.");
+      await invoke("change_session", {gameId:game.id, sessionId:editSession.id, seconds});
+      setEditSession(null);
+      setHistoryRevision(value => value + 1);
+      await onChanged();
+    });
   }
 
   function updateStatus(status: string) {
@@ -174,7 +190,7 @@ export function GameDetails({
             <div className="detail-launch-row">
               {game.exe_path ? <>
                 <p>{t("{time} played", { time: playtime(game.total_seconds) })}</p>
-                <LaunchButton game={game} onError={setError} />
+                <LaunchButton game={game} onChanged={onChanged} onError={setError} />
               </> : (
                 <button className="primary" type="button" disabled={busy !== null} onClick={linkExecutable}>{t("Link Executable")}</button>
               )}
@@ -209,12 +225,21 @@ export function GameDetails({
             <p className="muted">{t("No sessions recorded yet.")}</p>
           ) : (
             <table className="sessions">
-              <thead><tr><th scope="col">{t("Started")}</th><th scope="col">{t("Duration")}</th></tr></thead>
+              <thead><tr><th scope="col">{t("Started")}</th><th scope="col">{t("Duration")}</th><th scope="col">{t("Actions")}</th></tr></thead>
               <tbody>
                 {sessions.map((session) => (
                   <tr key={session.id}>
                     <td><time dateTime={session.started_at}>{formatDate(session.started_at, sessionDate)}</time></td>
                     <td>{sessionTime(session.seconds)}</td>
+                    <td>{session.ended_at && (editSession?.id === session.id ? <>
+                      {!editSession.removing && <label>{t("Seconds")} <input type="number" min="0" step="1" value={editSession.duration}
+                        onChange={event => setEditSession({...editSession,duration:event.target.value})} /></label>}
+                      <button disabled={busy !== null} onClick={saveSession}>{t(editSession.removing ? "Confirm delete" : "Save Changes")}</button>
+                      <button disabled={busy !== null} onClick={() => setEditSession(null)}>{t("Cancel")}</button>
+                    </> : <>
+                      <button disabled={busy !== null} onClick={() => setEditSession({id:session.id,duration:String(session.seconds),removing:false})}>{t("Edit duration")}</button>
+                      <button disabled={busy !== null} onClick={() => setEditSession({id:session.id,duration:"",removing:true})}>{t("Delete session")}</button>
+                    </>)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -238,6 +263,16 @@ export function GameDetails({
             {game.release_date && <div><dt>{t("Release date")}</dt><dd>{game.release_date}</dd></div>}
             {game.metadata_source && <div><dt>{t("Metadata source")}</dt><dd>{text(game.metadata_source)}</dd></div>}
             {game.steam_app_id !== null && <div><dt>{t("Steam App ID")}</dt><dd>{game.steam_app_id}</dd></div>}
+            {game.rom_path && <div>
+              <dt>ROM</dt><dd className="selectable">{game.rom_path}</dd>
+              <dd><button disabled={busy !== null} onClick={() => void runAction("link", async () => {
+                const file = await open({multiple:false});
+                if (file) {
+                  await invoke("relocate_file", { gameId:game.id, file, rom:true });
+                  await onChanged();
+                }
+              })}>{t("Locate ROM")}</button></dd>
+            </div>}
             <div className="game-executable">
               <dt>{t("Executable")}</dt>
               {game.exe_path ? <dd className="selectable">{game.exe_path}</dd> : (

@@ -17,6 +17,7 @@ export type Game = {
   steam_app_id: number | null;
   metadata_source?: string | null;
   achievements_checked?: boolean;
+  rom_path: string | null;
   description: string | null;
   genres: string[];
   developer: string | null;

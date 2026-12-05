@@ -99,6 +99,25 @@ async fn on_game_added(app: &AppHandle, database: &Database, game_id: i64, steam
 }
 
 #[tauri::command]
+pub(crate) async fn scan_roms(
+    window: WebviewWindow,
+    emulator: crate::roms::Emulator,
+    executable: String,
+    folder: String,
+) -> Result<Vec<(String, String)>, String> {
+    library_only(&window)?;
+    query(move || {
+        Ok(
+            crate::roms::scan(emulator, Path::new(&executable), Path::new(&folder))?
+                .into_iter()
+                .filter_map(|rom| Some((rom.title, rom.args.last()?.clone())))
+                .collect(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn import_roms(
     window: WebviewWindow,
     app: AppHandle,
@@ -108,6 +127,7 @@ pub(crate) async fn import_roms(
     emulator: crate::roms::Emulator,
     executable: String,
     folder: String,
+    selected: Option<std::collections::HashSet<String>>,
 ) -> Result<usize, String> {
     library_only(&window)?;
     let database = database.inner().clone();
@@ -118,6 +138,12 @@ pub(crate) async fn import_roms(
         let roms = crate::roms::scan(emulator, Path::new(&executable), Path::new(&folder))?;
         let mut added = Vec::new();
         for rom in roms {
+            if selected
+                .as_ref()
+                .is_some_and(|paths| !rom.args.last().is_some_and(|p| paths.contains(p)))
+            {
+                continue;
+            }
             if let Some(id) = writer.add_rom(&rom.title, &executable, &rom.args)? {
                 added.push((id, rom.title));
                 if let Err(error) = writer.game_milestones(id, 0) {
@@ -580,6 +606,9 @@ pub(crate) async fn launch_game(
         if let Some(args) = &launch_args {
             let args: Vec<String> = serde_json::from_str(args)
                 .map_err(|_| "The saved ROM launch arguments are invalid.")?;
+            if !args.last().is_some_and(|path| Path::new(path).is_file()) {
+                return Err("The ROM file could not be found.".into());
+            }
             command.args(args);
         }
         match command.spawn() {
@@ -622,6 +651,35 @@ fn launch_elevated(executable: &Path, directory: &Path) -> Result<(), String> {
             "Windows could not launch the game as administrator (code {code})."
         ))
     }
+}
+
+#[tauri::command]
+pub(crate) async fn relocate_file(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+    game_id: i64,
+    file: String,
+    rom: bool,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    query(move || database.relocate_file(game_id, &file, rom)).await
+}
+
+#[tauri::command]
+pub(crate) async fn change_session(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    game_id: i64,
+    session_id: i64,
+    seconds: Option<i64>,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let database = database.inner().clone();
+    query(move || database.change_session(game_id, session_id, seconds)).await?;
+    let _ = app.emit("library-stats-changed", ());
+    Ok(())
 }
 
 #[tauri::command]

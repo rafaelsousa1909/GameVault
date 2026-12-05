@@ -215,7 +215,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
         </div>
 
         {notice && <p className="library-feedback" role="status">{t(notice.key, { count: notice.count ?? 0 })}</p>}
-        {libraryError && <p className="library-feedback error" role="alert" title={libraryError}>{errorMessage(libraryError)}</p>}
+        {libraryError && <p className="library-feedback error" role="alert" title={libraryError}>{errorMessage(libraryError)} <button onClick={() => void refreshLibrary()}>{t("Try again")}</button></p>}
         {launchError && <p className="library-feedback error" role="alert" title={launchError}>{errorMessage(launchError)}</p>}
         {trackingError && <p className="library-feedback error" role="alert" title={trackingError}>{errorMessage(trackingError)}</p>}
 
@@ -246,7 +246,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
                   </div>
                   <span className="poster-title" title={item.title}>{item.title}</span>
                 </button>
-                {item.exe_path && <LaunchButton game={item} compact onError={setLaunchError} />}
+                {item.exe_path && <LaunchButton game={item} compact onChanged={refreshLibrary} onError={setLaunchError} />}
               </li>
             ))}
           </ul>

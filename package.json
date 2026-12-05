@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test tests/steamRows.test.mjs",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri"
   },

@@ -4,7 +4,7 @@
 
 Download the Windows x64 `*-setup.exe` from [GameVault Releases](https://github.com/rafaelsousa1909/gamevault/releases/latest). Open GameVault and use the setup wizard to choose a language and theme. Steam integration is optional. You can reopen the wizard from **Settings → General → Run Setup Wizard**.
 
-Use **Scan Steam** to find installed games, or **Add Game → Installed Game (.exe)** to select a game manually. Launch a game from GameVault or start the linked executable yourself. Open its detail page to see sessions, edit its status, or change its Steam match.
+Use **Scan Steam** to find installed games, or **Add Game → Installed Game (.exe)** to select a game manually. Launch a game from GameVault or start the linked executable yourself. Open its detail page to see sessions, edit its status, or change its Steam match. Under **Sessions**, you can change the duration of a finished session in seconds or delete it. Both actions update the game total and activity statistics. New sessions record active time by local day. Historical sessions without daily records keep their original start-day attribution.
 
 ## Steam achievements
 
@@ -22,7 +22,7 @@ Open **Add Game → Add to Backlog (No EXE)**, type the game name, and choose a 
 
 ## Import emulator games and ROMs
 
-Install and configure your emulator first. Confirm the game runs in it, then use **Add Game → Import ROMs**. Choose an emulator preset, its executable, and the folder containing your games. GameVault scans subfolders and skips duplicate imports.
+Install and configure your emulator first. Confirm the game runs in it, then use **Add Game → Import ROMs**. Choose an emulator preset, its executable, and the folder containing your games. Choose **Scan ROM folder**, review the file paths, and select the titles to import. GameVault scans subfolders and skips duplicate imports.
 
 | Preset | Files scanned |
 | --- | --- |
@@ -41,9 +41,9 @@ Use **Launch** inside GameVault so the tracker can associate the emulator proces
 
 ## Export and restore a backup
 
-Choose **Settings → General → Backup → Export Backup** and save the ZIP. It contains the library, sessions, settings, and cached artwork. It also contains any saved Steam API key, so keep it private.
+Choose **Settings → General → Backup → Export Backup** and save the ZIP. It contains the library, sessions, settings, and cached artwork. New exports exclude Steam and RAWG API keys. Enter them again after restoring. Older backups may contain saved keys.
 
-Choose **Restore Backup**, select the ZIP, and confirm. GameVault restarts with the selected library and keeps a `.bak` copy of the previous database in `%LOCALAPPDATA%\GameVault`. If games are now on another drive or computer, use **Edit Game** to resolve executable paths. ROM and emulator paths still refer to local files.
+Choose **Restore Backup**, select the ZIP, and confirm. GameVault restarts with the selected library and keeps a `.bak` copy of the previous database in `%LOCALAPPDATA%\GameVault`. If games are now on another drive or computer, use **Edit Game** to resolve executable paths. If a ROM or emulator has moved, launch the game and use the locate action to select its new file.
 
 ## Windows and tray troubleshooting
 
