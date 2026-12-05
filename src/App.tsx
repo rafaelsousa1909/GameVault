@@ -2,6 +2,7 @@ import { useI18n, type TranslationKey } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { LibraryList, UpNext, ReleaseNotes } from "./CollectionUi";
 import { AddGame } from "./AddGame";
 import { BrandIcon } from "./BrandIcon";
 import { WindowControls } from "./WindowControls";
@@ -41,6 +42,9 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
   const [notice, setNotice] = useState<{ key: TranslationKey; count?: number } | null>(null);
   const [filter, setFilter] = useState<Filter>("All");
   const [search, setSearch] = useState("");
+  const [installed,setInstalled]=useState(false);
+  const [list,setList]=useState(()=>localStorage.getItem("library-view")==="list");
+  const origin=useRef<{scroll:number; button:HTMLElement|null}|null>(null);
   const [sort, setSort] = useState<Sort>("Last Played");
   const [launchError, setLaunchError] = useState("");
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -54,7 +58,18 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
   const activeTheme = themePreview ?? theme;
 
   useLayoutEffect(() => { applyTheme(activeTheme); }, [activeTheme]);
-  useLayoutEffect(() => { content.current?.scrollTo(0, 0); }, [detailId, view]);
+  useLayoutEffect(() => {
+    if (!detailId && origin.current) {
+      content.current?.scrollTo(0,origin.current.scroll);
+      origin.current.button?.focus({preventScroll:true});
+      origin.current=null;
+    } else content.current?.scrollTo(0,0);
+  },[detailId,view]);
+
+  function openGame(id:number){
+    origin.current={scroll:content.current?.scrollTop ?? 0, button:document.activeElement instanceof HTMLElement ? document.activeElement:null};
+    setDetailId(id);
+  }
 
   const refreshLibrary = useCallback(async () => {
     const request = ++libraryRequest.current;
@@ -115,7 +130,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
 
   const query = search.trim().toLowerCase();
   const visibleGames = games?.filter((game) =>
-    (filter === "All" || game.status === filter) &&
+    (!installed || Boolean(game.exe_path)) && (filter === "All" || game.status === filter) &&
     (!query || game.title.toLowerCase().includes(query)),
   );
   // The backend already returns Last Played order. Stable sorts preserve that order for ties.
@@ -128,6 +143,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
   const game = games?.find((item) => item.id === detailId);
 
   function navigate(next: View) {
+    origin.current=null;
     setDetailId(null);
     setView(next);
   }
@@ -169,6 +185,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
 
       <div className={onboarding ? "shell-content setup-stage" : "shell-content"} ref={content}>
       {!onboarding && <UpdateBanner state={updates} />}
+      {!onboarding && <ReleaseNotes firstRun={firstRun} />}
       {onboarding ? <Onboarding initialTheme={theme} onPreview={setThemePreview}
         onCancel={onboarding === "manual" ? () => { setOnboarding(null); setThemePreview(null); } : undefined}
         onFinish={(saved) => {
@@ -176,14 +193,14 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
           setThemePreview(null);
           setOnboarding(null);
           navigate("library");
-        }} /> : game ? <GameDetails
+        }} /> : <>{game && <GameDetails
         key={game.id}
-        game={game}
+        game={game} games={games ?? []} backLabel={view === 'stats' ? 'Stats' : view === 'global' ? 'Global Achievements' : 'Library'}
         tracking={tracking}
-        onClose={() => navigate("library")}
+        onClose={() => setDetailId(null)}
         onChanged={refreshLibrary}
         onDeleted={() => { navigate("library"); setNotice({ key: "Game deleted." }); void refreshLibrary(); }}
-      /> : view === "library" ? <main className="library view-enter">
+      />}<div hidden={!!game}>{view === "library" ? <main className="library view-enter">
         <div className="library-heading">
           <h1>{t("Library")}</h1>
           <div className="library-actions">
@@ -194,6 +211,7 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
           </div>
         </div>
 
+        <UpNext games={games ?? []} onOpen={openGame} refresh={refreshLibrary}/>
         <div className="library-controls">
           <div className="filters" aria-label={t("Filter by status")} role="group">
             {filters.map((name) => (
@@ -203,6 +221,8 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
             ))}
           </div>
           <div className="library-query">
+          <label><input type="checkbox" checked={installed} onChange={e=>setInstalled(e.target.checked)}/>{t("Installed only")}</label>
+          <button type="button" aria-pressed={list} onClick={()=>{setList(!list);localStorage.setItem("library-view",list?"grid":"list");}}>{t("List view")}</button>
           <label className="library-search">
             <span className="search-icon" aria-hidden="true" />
             <input type="search" aria-label={t("Search library")} placeholder={t("Search library")} value={search} onChange={(event) => setSearch(event.target.value)} />
@@ -227,14 +247,17 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
             <h2>{games?.length === 0 ? t("Your library is empty") : t("No matching games")}</h2>
             <p>{games?.length === 0 ? t("Scan Steam or add a Windows executable to get started.") : t("Try another search or status filter.")}</p>
           </section>
-        ) : (
+        ) : list ? <LibraryList games={visibleGames} onOpen={openGame} refresh={refreshLibrary}/> : (
           <ul className="poster-grid" aria-label={t("Games")}>
             {visibleGames.map((item) => (
               <li key={item.id}>
-                <button className="game-card" type="button" onClick={() => setDetailId(item.id)}>
+                <button className="game-card" type="button" onClick={() => openGame(item.id)}>
                   <div className="poster-frame">
                     <Artwork path={item.cover_path} title={item.title} gameId={item.id} type="poster" />
                     <span className="status-pill" data-status={item.status}>{text(item.status)}</span>
+                  </div>
+                  <span className="poster-title" title={item.title}>{item.title}</span>
+                  <span className="card-summary">
                     {item.total_achievements > 0 && (
                       <span className="card-achievements" aria-label={t("{count} of {total} achievements unlocked", { count: item.unlocked_achievements, total: item.total_achievements })}>
                         {item.unlocked_achievements}/{item.total_achievements}
@@ -243,15 +266,14 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
                     {item.exe_path
                       ? <span className="playtime-badge" aria-label={t("Playtime {time}", { time: playtime(item.total_seconds) })}>{playtime(item.total_seconds)}</span>
                       : <span className="playtime-badge">{t("Not installed")}</span>}
-                  </div>
-                  <span className="poster-title" title={item.title}>{item.title}</span>
+                  </span>
                 </button>
                 {item.exe_path && <LaunchButton game={item} compact onChanged={refreshLibrary} onError={setLaunchError} />}
               </li>
             ))}
           </ul>
         )}
-      </main> : <Stats view={view} onOpenGame={setDetailId} />}
+      </main> : <Stats view={view} onOpenGame={openGame} />}</div></>}
       </div>
 
       {panel?.kind === "add" && <AddGame onClose={closePanel} onAdded={(backlog) => {

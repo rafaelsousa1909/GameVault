@@ -18,6 +18,10 @@ export type Game = {
   metadata_source?: string | null;
   achievements_checked?: boolean;
   rom_path: string | null;
+  next_rank: number | null;
+  steam_prior: number | null;
+  sync_at: string | null;
+  sync_issue: string | null;
   description: string | null;
   genres: string[];
   developer: string | null;
@@ -48,6 +52,7 @@ export type TrackingStatus = {
   title: string;
   session_seconds: number;
   is_paused: boolean;
+  manual_pause: boolean;
 };
 
 export type GameSession = {

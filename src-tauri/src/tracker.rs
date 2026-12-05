@@ -45,7 +45,8 @@ const AFK_THRESHOLD_MS: u32 = 180_000;
 pub(crate) struct TrackingStatus {
     pub game_id: i64,
     pub title: String,
-    session_seconds: u64,
+    pub session_seconds: u64,
+    pub manual_pause: bool,
     pub is_paused: bool,
     #[serde(skip)]
     pub started_epoch: i64,
@@ -53,6 +54,7 @@ pub(crate) struct TrackingStatus {
 
 type LiveStatus = Arc<Mutex<Option<TrackingStatus>>>;
 enum Request {
+    Toggle(i64),
     Quit(mpsc::Sender<Result<(), String>>),
     Flush(mpsc::Sender<Result<(), String>>),
 }
@@ -86,6 +88,11 @@ impl Tracker {
             .insert(child.id(), (game_id, child));
     }
 
+    pub fn toggle_pause(&self) {
+        if let Ok(Some(status)) = self.status() {
+            let _ = self.quit.send(Request::Toggle(status.game_id));
+        }
+    }
     pub fn status(&self) -> Result<Option<TrackingStatus>, String> {
         self.status
             .lock()
@@ -128,7 +135,8 @@ impl ActiveSession {
         elapsed: Duration,
         now: chrono::DateTime<chrono::Local>,
     ) {
-        self.status.is_paused = !focused && idle_ms > AFK_THRESHOLD_MS;
+        self.status.is_paused =
+            self.status.manual_pause || (!focused && idle_ms > AFK_THRESHOLD_MS);
         if !self.status.is_paused {
             let previous = self.status.session_seconds;
             self.elapsed += elapsed.min(MAX_TICK);
@@ -172,6 +180,7 @@ struct Worker {
     status: LiveStatus,
     active: Option<ActiveSession>,
     catalog: Vec<Candidate>,
+    paused: std::collections::HashSet<(i64, u32)>,
     revision: Option<u64>,
     path_buffer: Vec<u16>,
     roms: RomProcesses,
@@ -192,6 +201,7 @@ impl Worker {
             status,
             active: None,
             catalog: Vec::new(),
+            paused: Default::default(),
             revision: None,
             path_buffer: Vec::new(),
             roms,
@@ -201,8 +211,19 @@ impl Worker {
     fn run(mut self, requests: mpsc::Receiver<Request>) {
         let mut last_tick = Instant::now();
         let mut next_tick = last_tick;
+        let mut tray_state = None;
         loop {
             match requests.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+                Ok(Request::Toggle(id)) => {
+                    if let Some(s) = self.active.as_mut().filter(|s| s.status.game_id == id) {
+                        let key = (id, s.pid);
+                        if !self.paused.remove(&key) {
+                            self.paused.insert(key);
+                        }
+                        s.status.manual_pause = self.paused.contains(&key);
+                        last_tick = Instant::now();
+                    }
+                }
                 Ok(Request::Flush(reply)) => {
                     let result = self
                         .active
@@ -228,6 +249,21 @@ impl Worker {
                     let now = Instant::now();
                     if let Err(error) = self.tick(now, now.duration_since(last_tick)) {
                         eprintln!("GameVault tracker: {error}");
+                    }
+                    let state = self.active.as_ref().map(|s| {
+                        (
+                            s.status.game_id,
+                            s.status.session_seconds / 60,
+                            s.status.is_paused,
+                            s.status.manual_pause,
+                        )
+                    });
+                    if state != tray_state {
+                        tray_state = state;
+                        let app = self.app.clone();
+                        let _ = self
+                            .app
+                            .run_on_main_thread(move || crate::tray::refresh_tracking(&app));
                     }
                     last_tick = now;
                     next_tick = now + TICK_INTERVAL;
@@ -288,6 +324,7 @@ impl Worker {
             &roms,
         )
         .map_err(|error| error.to_string())?;
+        self.paused.retain(|pair| scan.running.contains(pair));
         let focused_game = scan
             .next
             .as_ref()
@@ -303,6 +340,7 @@ impl Worker {
             if let Some(status) = self.status.lock().expect("tracker status lock").as_mut() {
                 status.session_seconds = session.status.session_seconds;
                 status.is_paused = session.status.is_paused;
+                status.manual_pause = session.status.manual_pause;
             }
             if now.duration_since(session.last_flush) >= FLUSH_INTERVAL {
                 session.flush(&self.database, false)?;
@@ -337,7 +375,9 @@ impl Worker {
                     game_id: game.id,
                     title: game.title.clone(),
                     session_seconds: 0,
-                    is_paused: !process.focused && idle_ms() > AFK_THRESHOLD_MS,
+                    manual_pause: self.paused.contains(&(game.id, process.pid)),
+                    is_paused: self.paused.contains(&(game.id, process.pid))
+                        || !process.focused && idle_ms() > AFK_THRESHOLD_MS,
                     started_epoch: SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
@@ -453,6 +493,7 @@ struct ProcessMatch {
 
 #[derive(Default)]
 struct Scan {
+    running: Vec<(i64, u32)>,
     current_running: bool,
     current_focused: bool,
     next: Option<ProcessMatch>,
@@ -492,6 +533,7 @@ fn scan_processes(
         };
         if let Some(candidate) = candidate {
             let game_id = catalog[candidate].game.id;
+            scan.running.push((game_id, pid));
             let focused = pid == foreground;
             if current.is_some_and(|(active_game, _)| active_game == game_id) {
                 scan.current_running |= current == Some((game_id, pid));
@@ -574,6 +616,7 @@ mod tests {
                 game_id: 1,
                 title: "Test Game".into(),
                 session_seconds: 0,
+                manual_pause: false,
                 is_paused: false,
                 started_epoch: 0,
             },

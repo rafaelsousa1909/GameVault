@@ -163,16 +163,17 @@ impl TrophyClient {
         }
 
         // 1. Query PlayStation Trophy Databases (PSNTrophyLeaders JSON+HTML, plus PSNProfiles fallback).
+        let mut failed = false;
         match self.fetch_psn_trophies(clean, prefer_ps3).await {
             Ok(trophies) if !trophies.is_empty() => return Ok(trophies),
             Ok(_) => {}
-            Err(err) => eprintln!("GameVault PSN trophy lookup: {err}"),
+            Err(_) => failed = true,
         }
 
-        if let Ok(trophies) = self.fetch_psnprofiles_fallback(clean).await {
-            if !trophies.is_empty() {
-                return Ok(trophies);
-            }
+        match self.fetch_psnprofiles_fallback(clean).await {
+            Ok(items) if !items.is_empty() => return Ok(items),
+            Ok(_) => {}
+            Err(_) => failed = true,
         }
 
         // 2. Query optional RAWG achievements for cross-platform / PC / Xbox / GOG titles.
@@ -187,10 +188,13 @@ impl TrophyClient {
             {
                 Ok(items) if !items.is_empty() => return Ok(items),
                 Ok(_) => {}
-                Err(err) => eprintln!("GameVault RAWG achievements lookup: {err}"),
+                Err(_) => failed = true,
             }
         }
 
+        if failed {
+            return Err("Could not check achievement providers. Try syncing again.".into());
+        }
         Ok(Vec::new())
     }
 

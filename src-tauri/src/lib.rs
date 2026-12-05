@@ -118,6 +118,7 @@ pub fn run() {
             commands::get_games,
             commands::launch_game,
             commands::get_game_sessions,
+            commands::bulk_status,commands::prioritize,commands::merge_entries,commands::import_steam_history,
             commands::delete_game,
             commands::get_tracking_status,
             commands::search_games_catalog,

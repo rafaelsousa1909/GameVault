@@ -104,7 +104,7 @@ export function TrackingBar({
   const label = error ? t("Unavailable")
     : !ready ? t("Connecting")
     : !tracking ? t("Standby")
-    : tracking.is_paused ? t("Paused (AFK)") : t("Tracking");
+    : tracking.manual_pause ? t("Paused manually") : tracking.is_paused ? t("Paused (AFK)") : t("Tracking");
   return (
     <section className="tracking-bar" aria-label={t("Live tracking")}>
       <div className="tracking-indicator" data-state={state}>

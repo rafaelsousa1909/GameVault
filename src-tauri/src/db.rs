@@ -2,6 +2,7 @@ use crate::metadata::{CatalogCandidate, GameMetadata};
 mod achievements;
 pub(crate) mod archive;
 mod backlog;
+mod collection;
 mod preferences;
 mod stats;
 pub(crate) use achievements::{Achievement, AchievementWrite, IntegrationSettings, Unlock};
@@ -42,6 +43,10 @@ pub(crate) struct Game {
     steam_app_id: Option<i64>,
     metadata_source: Option<String>,
     achievements_checked: bool,
+    next_rank: Option<i64>,
+    steam_prior: Option<i64>,
+    sync_at: Option<String>,
+    sync_issue: Option<String>,
     rom_path: Option<String>,
     description: Option<String>,
     genres: Vec<String>,
@@ -108,6 +113,17 @@ impl Database {
         status: &str,
         steam_app_id: Option<u32>,
     ) -> Result<i64, String> {
+        if let Some(app_id) = steam_app_id {
+            let name = executable_name(path)?;
+            let conn = self.connection()?;
+            let linked = conn.query_row("UPDATE games SET exe_name=?1,exe_path=?2,status=CASE WHEN status='Backlog' THEN 'Playing' ELSE status END, next_rank=NULL
+                WHERE id=(SELECT id FROM games WHERE steam_app_id=?3 AND exe_path IS NULL ORDER BY id LIMIT 1)
+                RETURNING id",params![name,path,app_id], |r| r.get(0)).optional().map_err(|e|e.to_string())?;
+            if let Some(id) = linked {
+                self.catalog_revision.fetch_add(1, Ordering::Release);
+                return Ok(id);
+            }
+        }
         self.insert_game(title, Some(path), status, steam_app_id)
     }
 
@@ -302,8 +318,8 @@ impl Database {
                      exe_name = COALESCE(?3, exe_name), exe_path = COALESCE(?4, exe_path),
                      status = CASE WHEN ?4 IS NOT NULL AND COALESCE(exe_path, '') = ''
                          AND status = 'Backlog' THEN 'Playing' ELSE status END,
-                     total_seconds = COALESCE(?5, total_seconds)
-                 WHERE id = ?1 AND (NOT ?6 OR COALESCE(exe_path,'')='')",
+                     total_seconds = COALESCE(?5, total_seconds), next_rank=CASE WHEN ?4 IS NOT NULL AND COALESCE(exe_path,'')='' THEN NULL ELSE next_rank END
+                 WHERE id = ?1 AND (?5 IS NULL OR ?5 >= COALESCE(steam_prior,0)) AND (NOT ?6 OR COALESCE(exe_path,'')='')",
                 params![game_id, title, name, path, total_seconds, require_unlinked],
             )
             .map_err(|error| error.to_string())?;
@@ -327,7 +343,7 @@ impl Database {
                         (SELECT COUNT(*) FROM achievements WHERE game_id = games.id),
                         COALESCE(metadata_source, CASE WHEN steam_app_id IS NOT NULL THEN 'Steam' END),
                         COALESCE(achievements_checked, 0) <> 0,
-                        CASE WHEN json_valid(launch_args) THEN json_extract(launch_args,'$[#-1]') END
+                        CASE WHEN json_valid(launch_args) THEN json_extract(launch_args,'$[#-1]') END, next_rank,steam_prior,sync_at,sync_issue
                  FROM games ORDER BY last_played DESC, created_at DESC, id DESC",
             )
             .map_err(|error| error.to_string())?;
@@ -350,6 +366,10 @@ impl Database {
                     metadata_source: row.get(17)?,
                     achievements_checked: row.get(18)?,
                     rom_path: row.get(19)?,
+                    next_rank: row.get(20)?,
+                    steam_prior: row.get(21)?,
+                    sync_at: row.get(22)?,
+                    sync_issue: row.get(23)?,
                     description: row.get(11)?,
                     genres: row
                         .get::<_, Option<String>>(12)?
@@ -670,7 +690,7 @@ impl Database {
         let changed = self
             .connection()?
             .execute(
-                "UPDATE games SET status = ?2 WHERE id = ?1",
+                "UPDATE games SET status = ?2, next_rank=CASE WHEN ?2='Backlog' THEN next_rank END WHERE id = ?1",
                 params![game_id, status],
             )
             .map_err(|error| error.to_string())?;
@@ -711,7 +731,7 @@ impl Database {
                 .map_err(|e| e.to_string())?;
         }
         tx.execute(
-            "UPDATE games SET total_seconds=MAX(0,total_seconds+?2) WHERE id=?1",
+            "UPDATE games SET total_seconds=MAX(COALESCE(steam_prior,0),total_seconds+?2) WHERE id=?1",
             params![game, delta],
         )
         .map_err(|e| e.to_string())?;
@@ -885,6 +905,10 @@ fn migrate_games(connection: &mut Connection) -> rusqlite::Result<()> {
         columns.collect::<Result<HashSet<_>, _>>()?
     };
     for (column, sql_type) in [
+        ("next_rank", "INTEGER"),
+        ("steam_prior", "INTEGER"),
+        ("sync_at", "TEXT"),
+        ("sync_issue", "TEXT"),
         ("steam_app_id", "INTEGER"),
         ("launch_args", "TEXT"),
         ("description", "TEXT"),

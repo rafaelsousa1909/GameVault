@@ -161,7 +161,7 @@ export function GameAchievements({
   game?: Game;
   collection: ReturnType<typeof useGameAchievements>;
 }) {
-  const { t, errorMessage, text } = useI18n();
+  const { t, errorMessage, text,locale } = useI18n();
   const { achievements, loadError, refresh } = collection;
   const [filter, setFilter] = useState<(typeof filters)[number]>("All");
   const [syncing, setSyncing] = useState(false);
@@ -180,19 +180,10 @@ export function GameAchievements({
     }
     if (autoCheckedRef.current === gameId) return;
     autoCheckedRef.current = gameId;
-    let active = true;
     setSyncing(true);
     void invoke<number>("sync_game_achievements", { gameId })
-      .catch(() => undefined)
-      .finally(() => {
-        if (active) {
-          void refresh();
-          setSyncing(false);
-        }
-      });
-    return () => {
-      active = false;
-    };
+      .catch(reason=>setSyncError(errorText(reason)))
+      .finally(() => {void refresh();setSyncing(false);});
   }, [achievements, game, gameId, hasExternalEntries, refresh]);
 
   async function sync() {
@@ -242,12 +233,15 @@ export function GameAchievements({
     !syncing &&
     game &&
     game.steam_app_id === null &&
-    (game.achievements_checked || autoCheckedRef.current === gameId) &&
+    game.sync_at && !game.sync_issue &&
     !hasExternalEntries,
   );
 
   return (
     <section className="achievements-panel" aria-label={t("Achievements")}>
+      <p className="muted">{isSteam?"Steam":Array.from(new Set(gameEntries.filter(a=>a.source!=="milestone").map(a=>text(sourceNames[a.source]??a.source)))).join(" · ") || t("External achievements")} · {game?.sync_at ? t("Last successful sync")+" "+new Date(game.sync_at).toLocaleString(locale) : t("No successful sync yet")}</p>
+      {game?.sync_issue && !syncError && <p className="error" role="status">{errorMessage(game.sync_issue)}</p>}
+      {isSteam && game?.sync_at && !game.sync_issue && !hasExternalEntries && <p>{t("Steam returned no achievements for this game.")}</p>}
       <AchievementProgress unlocked={unlocked} total={gameEntries.length} />
       <div className="achievement-controls">
         <div className="filters" role="group" aria-label={t("Filter achievements")}>

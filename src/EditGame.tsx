@@ -42,6 +42,10 @@ export function EditGame({
       setError("Enter a valid nonnegative playtime.");
       return;
     }
+    if (total < (game.steam_prior ?? 0)) {
+      setError("Total playtime must include the imported Steam time.");
+      return;
+    }
     setBusy("save");
     setError("");
     try {

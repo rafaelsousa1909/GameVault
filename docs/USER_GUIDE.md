@@ -4,7 +4,15 @@
 
 Download the Windows x64 `*-setup.exe` from [GameVault Releases](https://github.com/rafaelsousa1909/gamevault/releases/latest). Open GameVault and use the setup wizard to choose a language and theme. Steam integration is optional. You can reopen the wizard from **Settings → General → Run Setup Wizard**.
 
-Use **Scan Steam** to find installed games, or **Add Game → Installed Game (.exe)** to select a game manually. Launch a game from GameVault or start the linked executable yourself. Open its detail page to see sessions, edit its status, or change its Steam match. Under **Sessions**, you can change the duration of a finished session in seconds or delete it. Both actions update the game total and activity statistics. New sessions record active time by local day. Historical sessions without daily records keep their original start-day attribution.
+Use **Scan Steam** to find installed games, or **Add Game → Installed Game (.exe)** to select a game manually. Launch a game from GameVault or start the linked executable yourself. Open its detail page to see sessions, edit its status, or change its Steam match. Under **Sessions**, you can edit the hours, minutes and seconds of a finished session or delete it. Both actions update the game total and activity statistics. New sessions record active time by local day. Historical sessions without daily records keep their original start-day attribution.
+
+## Organize your library
+
+- **Installed only** shows games with a linked executable. Combine it with a status or search. In **List view**, select titles and apply a status to the selection.
+- Open a backlog game and choose **Add to Up next**. Use the arrows above the library to order up to three games.
+- When a Steam installation matches a backlog entry by Steam App ID, importing it attaches the executable to that entry. For other duplicates, open the entry to keep and choose **Merge duplicate**. Select the other title and the cover to use. Confirming moves its history and achievements and removes its separate entry. If both entries have executables, the retained entry supplies the launch configuration.
+- **Import Steam playtime** uses the SteamID64 and API key in Settings. It imports the difference between Steam's lifetime total and the time already in GameVault once per game. Future sessions continue to count locally.
+- Right-click the tray icon during play to see the current game and pause tracking until the process exits, or resume earlier from the same menu.
 
 ## Steam achievements
 

@@ -33,6 +33,8 @@ pub(crate) fn release_window_pages() {
 }
 
 struct TrayMenu {
+    state: MenuItem<tauri::Wry>,
+    pause: MenuItem<tauri::Wry>,
     open: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
 }
@@ -55,18 +57,40 @@ pub(crate) fn install(app: &AppHandle, theme: &ThemeSettings, language: &str) ->
     let (open_label, quit_label) = menu_labels(language);
     let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let state = MenuItem::with_id(app, "state", "GameVault", false, None::<&str>)?;
+    let pause = MenuItem::with_id(
+        app,
+        "pause",
+        if language == "pt" {
+            "Pausar até fechar o jogo"
+        } else {
+            "Pause until game exits"
+        },
+        false,
+        None::<&str>,
+    )?;
+    let menu = Menu::with_items(app, &[&state, &pause, &open, &quit])?;
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(themed_icon(app, theme))
         .tooltip("GameVault")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
+            "pause" => app.state::<Tracker>().toggle_pause(),
             "open" => request_library(app),
             "quit" => quit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    ..
+                }
+            ) {
+                refresh_tracking(tray.app_handle());
+            }
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -77,8 +101,47 @@ pub(crate) fn install(app: &AppHandle, theme: &ThemeSettings, language: &str) ->
             }
         })
         .build(app)?;
-    app.manage(TrayMenu { open, quit });
+    app.manage(TrayMenu {
+        open,
+        quit,
+        state,
+        pause,
+    });
     Ok(())
+}
+
+pub(crate) fn refresh_tracking(app: &AppHandle) {
+    let Some(menu) = app.try_state::<TrayMenu>() else {
+        return;
+    };
+    let status = app
+        .try_state::<Tracker>()
+        .and_then(|t| t.status().ok().flatten());
+    let pt = portuguese(app);
+    let label = match &status {
+        Some(s) => format!(
+            "{} · {} min · {}",
+            s.title,
+            s.session_seconds / 60,
+            match (pt, s.is_paused) {
+                (true, true) => "Em pausa",
+                (true, false) => "A registar",
+                (false, true) => "Paused",
+                _ => "Tracking",
+            }
+        ),
+        None if pt => "Nenhum jogo detetado".into(),
+        None => "No game detected".into(),
+    };
+    let paused = status.as_ref().is_some_and(|s| s.manual_pause);
+    let _ = menu.state.set_text(label);
+    let _ = menu.pause.set_enabled(status.is_some());
+    let _ = menu.pause.set_text(match (pt, paused) {
+        (true, true) => "Retomar",
+        (true, false) => "Pausar até fechar o jogo",
+        (false, true) => "Resume",
+        _ => "Pause until game exits",
+    });
 }
 
 pub(crate) fn update_language(app: &AppHandle, language: &str) -> tauri::Result<()> {

@@ -116,6 +116,8 @@ impl AchievementEngine {
         automatic: bool,
     ) -> Result<usize, String> {
         let _game = metadata.lock_game(game_id).await;
+        let observer = database.clone();
+        let result=async {
         let reader = database.clone();
         let ((title, app_id, metadata_source, metadata_id, exe_path, launch_args), settings) =
             query(move || {
@@ -145,11 +147,7 @@ impl AchievementEngine {
         };
 
         let Some(key) = settings.steam_api_key.as_deref() else {
-            return if automatic {
-                Ok(0)
-            } else {
-                Err("Set a Steam Web API key in Settings to use Steam sync.".into())
-            };
+            return Err("Set a Steam Web API key in Settings to use Steam sync.".into());
         };
         let app_id = steam_id(app_id)?;
         let app_id_string = app_id.to_string();
@@ -167,7 +165,7 @@ impl AchievementEngine {
         let player = async {
             let steam_id = settings.steam_id_64.trim();
             if steam_id.is_empty() {
-                return Ok(Vec::new());
+                return Err("Enter your SteamID64 in Settings.");
             }
             let response = self
                 .request::<PlayerResponse>(
@@ -200,7 +198,10 @@ impl AchievementEngine {
                 .map(|entry| (entry.apiname, entry.unlocktime.filter(|time| *time > 0)))
                 .collect(),
             Err(error) => {
-                issues.push(error.into());
+                // A successful empty schema has no player unlocks to retrieve.
+                if !definitions.is_empty() || !issues.is_empty() {
+                    issues.push(error.into());
+                }
                 HashMap::new()
             }
         };
@@ -257,6 +258,15 @@ impl AchievementEngine {
         } else {
             Err(issues.join(" "))
         }
+        }.await;
+        observer.record_sync(game_id, result.as_ref().err().map(String::as_str))?;
+        let _ = app.emit("game-metadata-updated", game_id);
+        if automatic
+            && matches!(&result,Err(error) if error=="Set a Steam Web API key in Settings to use Steam sync.")
+        {
+            return Ok(0);
+        }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -304,6 +314,7 @@ impl AchievementEngine {
             ),
         );
 
+        let unavailable = local_rpcs3.is_err() || external_res.is_err();
         let rpcs3_trophies = local_rpcs3.unwrap_or_default();
         let mut external = external_res.unwrap_or_default();
 
@@ -446,6 +457,9 @@ impl AchievementEngine {
         }
 
         let count = writes.len();
+        if count == 0 && unavailable {
+            return Err("Could not check achievement providers. Try syncing again.".into());
+        }
         let unlocks =
             query(move || database.write_non_steam_achievements(game_id, &writes, since)).await?;
         publish(app, Some(game_id), unlocks, since.is_some());

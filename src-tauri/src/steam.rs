@@ -38,7 +38,11 @@ fn scan_roots(
     existing: Vec<(Option<i64>, String)>,
     roots: impl IntoIterator<Item = PathBuf>,
 ) -> Result<Vec<SteamGame>, String> {
-    let linked: HashSet<_> = existing.iter().filter_map(|(id, _)| *id).collect();
+    let linked: HashSet<_> = existing
+        .iter()
+        .filter(|(_, path)| !path.is_empty())
+        .filter_map(|(id, _)| *id)
+        .collect();
     let executables: Vec<_> = existing
         .iter()
         .map(|(_, path)| path_key(Path::new(path)))
@@ -310,11 +314,15 @@ mod tests {
         assert_eq!(games[1].exe_path, Some(second.join("Secondary Game.exe")));
 
         let games = scan_roots(
-            vec![(Some(20), String::new()), (Some(30), String::new())],
+            vec![
+                (Some(20), path_key(&second.join("Secondary Game.exe"))),
+                (Some(30), String::new()),
+            ],
             [primary],
         )
         .unwrap();
-        assert_eq!(games.len(), 1);
-        assert_eq!(games[0].steam_app_id, 10);
+        assert_eq!(games.len(), 2);
+        assert!(games.iter().any(|g| g.steam_app_id == 10));
+        assert!(games.iter().any(|g| g.steam_app_id == 30));
     }
 }

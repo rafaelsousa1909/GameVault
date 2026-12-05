@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { CatalogResultList, ManualGameForm } from "./CatalogSearch";
 import { Artwork, StatusOptions } from "./LibraryUi";
 import { AchievementProgress, GameAchievements, useGameAchievements } from "./GameAchievements";
+import { CollectionActions } from "./CollectionUi";
 import { EditGame } from "./EditGame";
 import { LaunchButton } from "./LaunchButton";
 import {
@@ -17,9 +18,11 @@ function formatDate(value: string, formatter: Intl.DateTimeFormat) {
 }
 
 export function GameDetails({
-  game, tracking, onClose, onChanged, onDeleted,
+  game, games, backLabel, tracking, onClose, onChanged, onDeleted,
 }: {
   game: Game;
+  games: Game[];
+  backLabel: 'Stats'|'Library'|'Global Achievements';
   tracking: TrackingStatus | null;
   onClose: () => void;
   onChanged: () => Promise<void>;
@@ -30,7 +33,7 @@ export function GameDetails({
   const [history, setHistory] = useState<GameSession[] | null>(null);
   const [tab, setTab] = useState<"overview" | "achievements" | "sessions">("overview");
   const [editing, setEditing] = useState(false);
-  const [editSession, setEditSession] = useState<{id:number; duration:string; removing:boolean} | null>(null);
+  const [editSession, setEditSession] = useState<{id:number; duration:number[]; removing:boolean} | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
   const [historyError, setHistoryError] = useState("");
   const [error, setError] = useState("");
@@ -101,8 +104,8 @@ export function GameDetails({
   function saveSession() {
     if (!editSession) return;
     void runAction("session", async () => {
-      const seconds = editSession.removing ? null : Number(editSession.duration);
-      if (seconds !== null && (!editSession.duration.trim() || !Number.isSafeInteger(seconds) || seconds < 0))
+      const seconds = editSession.removing ? null : editSession.duration.reduce((sum, part) => sum * 60 + part, 0);
+      if (seconds !== null && (editSession.duration.some((v,i)=>!Number.isInteger(v)||v<0||(i>0&&v>59)) || !Number.isSafeInteger(seconds) || seconds < 0))
         throw new Error("Enter a valid nonnegative playtime.");
       await invoke("change_session", {gameId:game.id, sessionId:editSession.id, seconds});
       setEditSession(null);
@@ -180,7 +183,7 @@ export function GameDetails({
 
   return (
     <main className="library game-detail view-enter" aria-labelledby="detail-title">
-      <button id="detail-back" className="detail-back" type="button" onClick={onClose}>{t("← Back to Library")}</button>
+      <button id="detail-back" className="detail-back" type="button" onClick={onClose}>← {t(backLabel)}</button>
       <header className="detail-hero">
         <Artwork path={game.banner_path ?? game.cover_path} title={game.title} gameId={game.id} type="hero" />
         <div className="detail-feature">
@@ -232,13 +235,13 @@ export function GameDetails({
                     <td><time dateTime={session.started_at}>{formatDate(session.started_at, sessionDate)}</time></td>
                     <td>{sessionTime(session.seconds)}</td>
                     <td>{session.ended_at && (editSession?.id === session.id ? <>
-                      {!editSession.removing && <label>{t("Seconds")} <input type="number" min="0" step="1" value={editSession.duration}
-                        onChange={event => setEditSession({...editSession,duration:event.target.value})} /></label>}
+                      {!editSession.removing && (["Hours","Minutes","Seconds"] as const).map((unit,i)=><label key={unit}>{t(unit)} <input type="number" min={0} step={1} max={i===0?undefined:59} value={Number.isNaN(editSession.duration[i])?"":editSession.duration[i]}
+                        onChange={event=>setEditSession({...editSession,duration:editSession.duration.map((v,j)=>i===j?event.target.valueAsNumber:v)})}/></label>)}
                       <button disabled={busy !== null} onClick={saveSession}>{t(editSession.removing ? "Confirm delete" : "Save Changes")}</button>
                       <button disabled={busy !== null} onClick={() => setEditSession(null)}>{t("Cancel")}</button>
                     </> : <>
-                      <button disabled={busy !== null} onClick={() => setEditSession({id:session.id,duration:String(session.seconds),removing:false})}>{t("Edit duration")}</button>
-                      <button disabled={busy !== null} onClick={() => setEditSession({id:session.id,duration:"",removing:true})}>{t("Delete session")}</button>
+                      <button disabled={busy !== null} onClick={() => setEditSession({id:session.id,duration:[Math.floor(session.seconds/3600),Math.floor(session.seconds/60)%60,session.seconds%60],removing:false})}>{t("Edit duration")}</button>
+                      <button disabled={busy !== null} onClick={() => setEditSession({id:session.id,duration:[],removing:true})}>{t("Delete session")}</button>
                     </>)}</td>
                   </tr>
                 ))}
@@ -285,6 +288,7 @@ export function GameDetails({
           </dl>
         </section>
         <aside className="overview-actions" aria-label={t("Progress and game actions")}>
+        <CollectionActions game={game} games={games} refresh={onChanged}/>
         <div className="detail-progress">
           <h3>{t("Progress")}</h3>
           <AchievementProgress unlocked={earned.filter((item) => item.unlocked).length} total={earned.length} />

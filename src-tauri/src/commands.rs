@@ -683,6 +683,100 @@ pub(crate) async fn change_session(
 }
 
 #[tauri::command]
+pub(crate) async fn bulk_status(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+    ids: Vec<i64>,
+    status: String,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let db = database.inner().clone();
+    query(move || db.bulk_status(&ids, &status)).await
+}
+#[tauri::command]
+pub(crate) async fn prioritize(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+    id: i64,
+    position: Option<usize>,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let db = database.inner().clone();
+    query(move || db.prioritize(id, position)).await
+}
+#[tauri::command]
+pub(crate) async fn merge_entries(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    keep: i64,
+    remove: i64,
+    other_cover: bool,
+) -> Result<(), String> {
+    library_only(&window)?;
+    if app
+        .state::<Tracker>()
+        .status()?
+        .is_some_and(|s| s.game_id == keep || s.game_id == remove)
+    {
+        return Err("Close both games before merging.".into());
+    }
+    let db = database.inner().clone();
+    query(move || db.merge_entries(keep, remove, other_cover)).await?;
+    let _ = app.emit("achievements-changed", Some(keep));
+    let _ = app.emit("library-stats-changed", ());
+    Ok(())
+}
+#[tauri::command]
+pub(crate) async fn import_steam_history(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+    id: i64,
+) -> Result<(), String> {
+    library_only(&window)?;
+    let db = database.inner().clone();
+    let app_id = db.game_app_id(id)?.ok_or("Select a Steam game.")?;
+    let settings = db.integration_settings()?;
+    let key = settings
+        .steam_api_key
+        .ok_or("Set a Steam Web API key in Settings to use Steam sync.")?;
+    if settings.steam_id_64.is_empty() {
+        return Err("Enter your SteamID64 in Settings.".into());
+    }
+    let input=serde_json::json!({"steamid":settings.steam_id_64,"appids_filter":[app_id],"include_played_free_games":true}).to_string();
+    let unavailable =
+        "Steam playtime is unavailable. Check your SteamID64 and Game Details privacy.";
+    let response = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|_| unavailable)?
+        .get("https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/")
+        .query(&[("key", key), ("input_json", input)])
+        .send()
+        .await
+        .map_err(|_| unavailable)?
+        .error_for_status()
+        .map_err(|_| unavailable)?;
+    let body: serde_json::Value = serde_json::from_slice(
+        &crate::metadata::read_body(response, 1024 * 1024)
+            .await
+            .map_err(|_| unavailable)?,
+    )
+    .map_err(|_| unavailable)?;
+    let minutes = body["response"]["games"]
+        .as_array()
+        .and_then(|games| games.iter().find(|g| g["appid"].as_i64() == Some(app_id)))
+        .and_then(|g| g["playtime_forever"].as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or(unavailable)?;
+    app.state::<Tracker>().flush()?;
+    db.import_prior(id, app_id, i64::from(minutes) * 60)?;
+    let _ = app.emit("library-stats-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) async fn get_game_sessions(
     database: State<'_, Database>,
     game_id: i64,
