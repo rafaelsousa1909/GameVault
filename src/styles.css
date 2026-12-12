@@ -379,6 +379,8 @@ dialog::backdrop { background: var(--backdrop-scrim); }
 .achievements-panel { display: grid; gap: 14px; }
 .achievements-progress { display: grid; gap: 10px; padding: 13px; border: 1px solid var(--border-subtle); background: var(--accent-soft); border-radius: 10px; }
 .achievements-progress > div, .achievement-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.achievement-search { flex: 1 1 200px; max-width: 280px; }
+.achievement-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .achievements-progress > div > span { color: var(--accent-primary); font-variant-numeric: tabular-nums; }
 .achievements-progress progress {
   appearance: none;

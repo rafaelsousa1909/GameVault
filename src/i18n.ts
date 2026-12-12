@@ -175,6 +175,7 @@ const pt = {
   "Steam returned no achievements for this game.": "A Steam não devolveu conquistas para este jogo.",
   "Achievements": "Conquistas",
   "Filter achievements": "Filtrar conquistas",
+  "Search achievements…": "Pesquisar conquistas…",
   "Syncing…": "A sincronizar…",
   "Sync Achievements": "Sincronizar conquistas",
   "Loading achievements…": "A carregar conquistas…",

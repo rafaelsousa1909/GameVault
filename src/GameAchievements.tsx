@@ -167,6 +167,7 @@ export function GameAchievements({
   const { t, errorMessage, text,locale } = useI18n();
   const { achievements, loadError, refresh } = collection;
   const [filter, setFilter] = useState<(typeof filters)[number]>("All");
+  const [search, setSearch] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [togglingId, setTogglingId] = useState<number | null>(null);
   const [syncError, setSyncError] = useState("");
@@ -176,6 +177,10 @@ export function GameAchievements({
 
   const gameEntries = achievements?.filter((item) => item.game_id === gameId) ?? [];
   const hasExternalEntries = gameEntries.some((item) => item.source !== "milestone");
+
+  useEffect(() => {
+    setSearch("");
+  }, [gameId]);
 
   useEffect(() => {
     if (!game || game.xbox_linked || game.steam_app_id !== null || game.achievements_checked || !achievements || hasExternalEntries) {
@@ -227,8 +232,27 @@ export function GameAchievements({
   }
 
   const unlocked = gameEntries.filter((item) => item.unlocked).length;
-  const visible = achievements?.filter((item) =>
-    filter === "All" || (filter === "Unlocked" ? item.unlocked : !item.unlocked)) ?? [];
+  const normalizedQuery = search
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
+  const visible = achievements?.filter((item) => {
+    const matchesStatus =
+      filter === "All" || (filter === "Unlocked" ? item.unlocked : !item.unlocked);
+    if (!matchesStatus) return false;
+    if (!normalizedQuery) return true;
+    const isMilestone = item.source === "milestone";
+    const haystack = [
+      isMilestone ? text(item.title) : item.title,
+      item.description ? (isMilestone ? text(item.description) : item.description) : "",
+    ]
+      .join(" ")
+      .normalize("NFD")
+      .replace(/\p{Diacritic}/gu, "")
+      .toLowerCase();
+    return haystack.includes(normalizedQuery);
+  }) ?? [];
   const gameVisible = visible.filter((item) => item.game_id === gameId);
   const globalVisible = visible.filter((item) => item.game_id === null);
   const showUnavailableBanner = Boolean(
@@ -254,8 +278,20 @@ export function GameAchievements({
             </button>
           ))}
         </div>
-        {game?.xbox_linked && <button type="button" onClick={onXboxImport}>{t("Import from Xbox")}</button>}
-        {(!game?.xbox_linked || isSteam) && <button type="button" onClick={() => void sync()} disabled={syncing}>{syncing ? t("Syncing…") : t("Sync Achievements")}</button>}
+        <label className="library-search achievement-search">
+          <span className="search-icon" aria-hidden="true" />
+          <input
+            type="search"
+            value={search}
+            placeholder={t("Search achievements…")}
+            aria-label={t("Search achievements…")}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </label>
+        <div className="achievement-actions">
+          {game?.xbox_linked && <button type="button" onClick={onXboxImport}>{t("Import from Xbox")}</button>}
+          {(!game?.xbox_linked || isSteam) && <button type="button" onClick={() => void sync()} disabled={syncing}>{syncing ? t("Syncing…") : t("Sync Achievements")}</button>}
+        </div>
       </div>
       {showUnavailableBanner && (
         <div className="achievement-info-banner" role="status">
