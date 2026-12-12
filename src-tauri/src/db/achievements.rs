@@ -355,6 +355,15 @@ impl Database {
         Ok(unlocks)
     }
 
+    pub fn clear_source_achievements(&self, game_id: i64, source: &str) -> Result<usize, String> {
+        self.connection()?
+            .execute(
+                "DELETE FROM achievements WHERE game_id = ?1 AND source = ?2",
+                params![game_id, source],
+            )
+            .map_err(|error| error.to_string())
+    }
+
     pub fn set_achievement_unlocked(
         &self,
         achievement_id: i64,

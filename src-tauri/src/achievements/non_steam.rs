@@ -153,6 +153,7 @@ impl TrophyClient {
         &self,
         title: &str,
         prefer_ps3: bool,
+        skip_psn: bool,
         metadata_source: Option<&str>,
         metadata_id: Option<&str>,
         rawg_api_key: Option<&str>,
@@ -162,18 +163,21 @@ impl TrophyClient {
             return Ok(Vec::new());
         }
 
-        // 1. Query PlayStation Trophy Databases (PSNTrophyLeaders JSON+HTML, plus PSNProfiles fallback).
+        // 1. Query PlayStation Trophy Databases (PSNTrophyLeaders JSON+HTML, plus PSNProfiles fallback),
+        //    unless this title is a local Xbox / LarpCity build.
         let mut failed = false;
-        match self.fetch_psn_trophies(clean, prefer_ps3).await {
-            Ok(trophies) if !trophies.is_empty() => return Ok(trophies),
-            Ok(_) => {}
-            Err(_) => failed = true,
-        }
+        if !skip_psn {
+            match self.fetch_psn_trophies(clean, prefer_ps3).await {
+                Ok(trophies) if !trophies.is_empty() => return Ok(trophies),
+                Ok(_) => {}
+                Err(_) => failed = true,
+            }
 
-        match self.fetch_psnprofiles_fallback(clean).await {
-            Ok(items) if !items.is_empty() => return Ok(items),
-            Ok(_) => {}
-            Err(_) => failed = true,
+            match self.fetch_psnprofiles_fallback(clean).await {
+                Ok(items) if !items.is_empty() => return Ok(items),
+                Ok(_) => {}
+                Err(_) => failed = true,
+            }
         }
 
         // 2. Query optional RAWG achievements for cross-platform / PC / Xbox / GOG titles.

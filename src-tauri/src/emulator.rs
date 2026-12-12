@@ -1,6 +1,6 @@
 use crate::{
     achievements::{
-        playing_since, publish, rpcs3, unlocked_entry, valid_api_name, AchievementEngine,
+        larp, playing_since, publish, rpcs3, unlocked_entry, valid_api_name, AchievementEngine,
     },
     db::{AchievementWrite, Database},
 };
@@ -63,13 +63,23 @@ fn roots(database: &Database) -> Vec<PathBuf> {
             .map(|subdir| roaming.join(subdir)),
         );
     }
+    let custom_paths = database
+        .integration_settings()
+        .map(|settings| settings.custom_emulator_paths)
+        .unwrap_or_default();
     if let Ok(games) = database.non_steam_emulator_games() {
-        for (_, _, exe_path, _) in games {
+        for (_, _, exe_path, launch_args) in games {
             if let Some(parent) = exe_path.as_deref().and_then(|p| Path::new(p).parent()) {
                 let hdd_home = parent.join("dev_hdd0").join("home");
                 if hdd_home.is_dir() {
                     roots.push(hdd_home);
                 }
+            }
+            if larp::is_larp_or_xbox_build(exe_path.as_deref(), launch_args.as_deref()) {
+                roots.extend(larp::candidate_data_roots(
+                    exe_path.as_deref(),
+                    &custom_paths,
+                ));
             }
         }
     }
@@ -78,15 +88,12 @@ fn roots(database: &Database) -> Vec<PathBuf> {
         .map_or_else(|| PathBuf::from(r"C:\Users\Public"), PathBuf::from);
     roots
         .extend(["RUNE", "CODEX", "EMPRESS"].map(|name| public.join("Documents/Steam").join(name)));
-    if let Ok(settings) = database.integration_settings() {
-        roots.extend(
-            settings
-                .custom_emulator_paths
-                .into_iter()
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute()),
-        );
-    }
+    roots.extend(
+        custom_paths
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute()),
+    );
     roots.sort();
     roots.dedup();
     roots
@@ -143,7 +150,10 @@ fn run(
                     EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any
                 ) {
                     for path in event.paths {
-                        if locate_file(&targets, &path).is_some() || is_tropusr_file(&path) {
+                        if locate_file(&targets, &path).is_some()
+                            || is_tropusr_file(&path)
+                            || is_larp_achievements_file(&path)
+                        {
                             pending.insert(path, (Instant::now() + DEBOUNCE, 0));
                         }
                     }
@@ -170,6 +180,12 @@ fn run(
                 }
             } else if is_tropusr_file(&path)
                 && process_rpcs3_update(&app, &database, true).is_err()
+                && retry < 2
+                && path.is_file()
+            {
+                pending.insert(path, (now + DEBOUNCE, retry + 1));
+            } else if is_larp_achievements_file(&path)
+                && process_larp_update(&app, &database, true).is_err()
                 && retry < 2
                 && path.is_file()
             {
@@ -238,12 +254,63 @@ fn replay(app: &AppHandle, database: &Database, roots: &HashSet<PathBuf>, notify
             }
         }
     }
+    let _ = process_larp_update(app, database, notify);
 }
 
 fn is_tropusr_file(file: &Path) -> bool {
     file.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("TROPUSR.DAT"))
+}
+
+fn is_larp_achievements_file(file: &Path) -> bool {
+    file.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("achievements.txt"))
+}
+
+fn process_larp_update(app: &AppHandle, database: &Database, notify: bool) -> Result<(), String> {
+    let settings = database.integration_settings()?;
+    let games = database.non_steam_emulator_games()?;
+    for (game_id, _title, exe_path, launch_args) in games {
+        if !larp::is_larp_or_xbox_build(exe_path.as_deref(), launch_args.as_deref()) {
+            continue;
+        }
+        let items = larp::scan_game_achievements(
+            exe_path.as_deref(),
+            launch_args.as_deref(),
+            &settings.custom_emulator_paths,
+        );
+        if items.is_empty() {
+            continue;
+        }
+        let entries: Vec<AchievementWrite> = items
+            .into_iter()
+            .map(|item| AchievementWrite {
+                api_name: format!("larp:{}:{}", item.title_id, item.id),
+                title: format!("Achievement #{}", item.id),
+                description: Some(if item.unlocked {
+                    "Unlocked in LarpCity (100%).".into()
+                } else {
+                    format!("LarpCity progress: {}%.", item.percent)
+                }),
+                icon_path: None,
+                icon_gray_path: None,
+                source: "local_emu",
+                grade: None,
+                rarity: None,
+                has_definition: true,
+                unlocked: item.unlocked,
+                unlock_epoch: item.unlock_epoch,
+            })
+            .collect();
+        let since = playing_since(app, Some(game_id));
+        let unlocks = database.write_non_steam_achievements(game_id, &entries, since)?;
+        if !unlocks.is_empty() {
+            publish(app, Some(game_id), unlocks, notify && since.is_some());
+        }
+    }
+    Ok(())
 }
 
 fn process_rpcs3_update(app: &AppHandle, database: &Database, notify: bool) -> Result<(), String> {

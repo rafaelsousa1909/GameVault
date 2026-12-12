@@ -1,3 +1,4 @@
+pub(crate) mod larp;
 pub(crate) mod non_steam;
 pub(crate) mod rpcs3;
 
@@ -298,13 +299,22 @@ impl AchievementEngine {
             .map_err(|_| "Achievement sync is unavailable.")?;
 
         let prefer_ps3 = rpcs3::is_rpcs3_configured(exe_path, launch_args);
+        let is_larp_xbox = !prefer_ps3 && larp::is_larp_or_xbox_build(exe_path, launch_args);
         let scan_title = title.to_owned();
         let scan_exe = exe_path.map(str::to_owned);
         let scan_args = launch_args.map(str::to_owned);
         let scan_paths = settings.custom_emulator_paths.clone();
         let scan_cache = self.cache.clone();
+        let larp_exe = exe_path.map(str::to_owned);
+        let larp_args = launch_args.map(str::to_owned);
+        let larp_paths = settings.custom_emulator_paths.clone();
 
-        let (local_rpcs3, external_res) = tokio::join!(
+        if is_larp_xbox {
+            let cleaner = database.clone();
+            let _ = query(move || cleaner.clear_source_achievements(game_id, "psn")).await;
+        }
+
+        let (local_rpcs3, local_larp, external_res) = tokio::join!(
             query(move || Ok(rpcs3::scan_game_trophies(
                 &scan_title,
                 scan_exe.as_deref(),
@@ -312,9 +322,15 @@ impl AchievementEngine {
                 &scan_paths,
                 &scan_cache,
             ))),
+            query(move || Ok(larp::scan_game_achievements(
+                larp_exe.as_deref(),
+                larp_args.as_deref(),
+                &larp_paths,
+            ))),
             self.trophies.fetch_for_game(
                 title,
                 prefer_ps3,
+                is_larp_xbox,
                 metadata_source,
                 metadata_id,
                 settings.rawg_api_key.as_deref(),
@@ -323,10 +339,11 @@ impl AchievementEngine {
 
         let unavailable = local_rpcs3.is_err() || external_res.is_err();
         let rpcs3_trophies = local_rpcs3.unwrap_or_default();
+        let larp_achievements = local_larp.unwrap_or_default();
         let mut external = external_res.unwrap_or_default();
 
         // Optional fallback for PC/GOG/Wiki games when the user has a Steam API key configured.
-        if external.is_empty() && rpcs3_trophies.is_empty() {
+        if external.is_empty() && rpcs3_trophies.is_empty() && larp_achievements.is_empty() {
             if let Some(steam_key) = settings.steam_api_key.as_deref() {
                 if let Ok(candidates) = metadata.search(title).await {
                     if let Some(matched_app_id) = exact_match(title, &candidates) {
@@ -461,6 +478,26 @@ impl AchievementEngine {
                     unlock_epoch: item.unlock_epoch,
                 });
             }
+        }
+
+        for item in larp_achievements {
+            writes.push(AchievementWrite {
+                api_name: format!("larp:{}:{}", item.title_id, item.id),
+                title: format!("Achievement #{}", item.id),
+                description: Some(if item.unlocked {
+                    "Unlocked in LarpCity (100%).".into()
+                } else {
+                    format!("LarpCity progress: {}%.", item.percent)
+                }),
+                icon_path: None,
+                icon_gray_path: None,
+                source: "local_emu",
+                grade: None,
+                rarity: None,
+                has_definition: true,
+                unlocked: item.unlocked,
+                unlock_epoch: item.unlock_epoch,
+            });
         }
 
         let count = writes.len();

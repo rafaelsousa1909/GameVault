@@ -1,0 +1,359 @@
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+const MAX_FILE_BYTES: usize = 512 * 1024;
+const MAX_CONFIG_BYTES: usize = 512 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LarpAchievement {
+    pub title_id: String,
+    pub id: u32,
+    pub percent: u8,
+    pub unlocked: bool,
+    pub unlock_epoch: Option<i64>,
+}
+
+/// Returns true when the game's executable or launch arguments point to a LarpCity
+/// launcher/binary or an Xbox Series (Scarlett / GDK) dump.
+pub(crate) fn is_larp_or_xbox_build(exe_path: Option<&str>, launch_args: Option<&str>) -> bool {
+    if let Some(exe) = exe_path {
+        let path = Path::new(exe);
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("larp")
+                || lower.contains("scarlett")
+                || lower == "series-x.cmd"
+                || lower == "series-s.cmd"
+            {
+                return true;
+            }
+        }
+        if let Some(dir) = path.parent() {
+            if dir.join("MicrosoftGame.Config").is_file()
+                || dir.join("game-dir.txt").is_file()
+                || dir.join("larp.exe").is_file()
+                || dir.join("larp-xess.exe").is_file()
+            {
+                return true;
+            }
+            if let Some(parent) = dir.parent() {
+                if parent.join("game-dir.txt").is_file()
+                    && (dir.join("larp.exe").is_file() || dir.join("larp-xess.exe").is_file())
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    if let Some(args) = launch_args {
+        let lower = args.to_ascii_lowercase();
+        if lower.contains("larp")
+            || lower.contains("game_scarlett")
+            || lower.contains("microsoftgame.config")
+            || lower.contains("series-x.cmd")
+            || lower.contains("series-s.cmd")
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Extracts the 8-character uppercase hex `<TitleId>` from `MicrosoftGame.Config`
+/// beside the executable, or by following LarpCity's `game-dir.txt`.
+pub(crate) fn extract_title_id(exe_path: Option<&str>, launch_args: Option<&str>) -> Option<String> {
+    if let Some(exe) = exe_path {
+        let path = Path::new(exe);
+        if let Some(dir) = path.parent() {
+            if let Some(id) = read_title_id_in_dir(dir) {
+                return Some(id);
+            }
+            // If exe_path is Larp\series-x.cmd or Larp\bin\larp.exe, follow game-dir.txt.
+            for candidate in [Some(dir), dir.parent()] {
+                if let Some(base) = candidate {
+                    let game_dir_file = base.join("game-dir.txt");
+                    if let Some(game_dir) = read_trimmed_line(&game_dir_file) {
+                        if let Some(id) = read_title_id_in_dir(Path::new(&game_dir)) {
+                            return Some(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(args) = launch_args {
+        for token in args.split_whitespace() {
+            let trimmed = token.trim_matches('"');
+            let candidate = Path::new(trimmed);
+            if candidate.is_dir() {
+                if let Some(id) = read_title_id_in_dir(candidate) {
+                    return Some(id);
+                }
+            } else if let Some(parent) = candidate.parent() {
+                if let Some(id) = read_title_id_in_dir(parent) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Returns candidate LarpCity `data` directories (each containing `<TITLE_ID>/achievements.txt`).
+pub(crate) fn candidate_data_roots(
+    exe_path: Option<&str>,
+    custom_paths: &[String],
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push_if_dir = |path: PathBuf| {
+        if path.is_dir() && !roots.contains(&path) {
+            roots.push(path);
+        }
+    };
+
+    if let Some(exe) = exe_path {
+        let path = Path::new(exe);
+        if let Some(dir) = path.parent() {
+            push_if_dir(dir.join("data"));
+            if let Some(parent) = dir.parent() {
+                push_if_dir(parent.join("data"));
+            }
+        }
+    }
+
+    for custom in custom_paths {
+        let trimmed = custom.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(trimmed);
+        if !path.is_dir() {
+            continue;
+        }
+        if path.join("achievements.txt").is_file() || path.join("settings.ini").is_file() {
+            if let Some(parent) = path.parent() {
+                push_if_dir(parent.to_path_buf());
+            }
+        }
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("data"))
+        {
+            push_if_dir(path.clone());
+        }
+        push_if_dir(path.join("data"));
+        push_if_dir(path.join("Larp").join("data"));
+        if let Some(parent) = path.parent() {
+            push_if_dir(parent.join("data"));
+        }
+    }
+
+    // Shallow scan of %USERPROFILE%\Downloads\larp* for standard LarpCity zip extractions.
+    if let Some(home) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        let downloads = PathBuf::from(home).join("Downloads");
+        if let Ok(entries) = fs::read_dir(&downloads) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if !name.contains("larp") {
+                    continue;
+                }
+                let folder = entry.path();
+                if !folder.is_dir() {
+                    continue;
+                }
+                push_if_dir(folder.join("Larp").join("data"));
+                push_if_dir(folder.join("data"));
+            }
+        }
+    }
+
+    roots
+}
+
+/// Scans LarpCity `data\<TitleId>\achievements.txt` for a game.
+pub(crate) fn scan_game_achievements(
+    exe_path: Option<&str>,
+    launch_args: Option<&str>,
+    custom_paths: &[String],
+) -> Vec<LarpAchievement> {
+    let Some(title_id) = extract_title_id(exe_path, launch_args) else {
+        return Vec::new();
+    };
+    let roots = candidate_data_roots(exe_path, custom_paths);
+    if roots.is_empty() {
+        return Vec::new();
+    }
+
+    let mut merged: BTreeMap<u32, (u8, Option<i64>)> = BTreeMap::new();
+    for root in roots {
+        let file = root.join(&title_id).join("achievements.txt");
+        if !file.is_file() {
+            continue;
+        }
+        let Ok(metadata) = fs::metadata(&file) else {
+            continue;
+        };
+        if metadata.len() as usize > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let modified_epoch = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_secs()).ok());
+
+        for (id, percent) in parse_achievements_txt(&content) {
+            let entry = merged.entry(id).or_insert((0, None));
+            if percent > entry.0 {
+                entry.0 = percent;
+                if percent >= 100 {
+                    entry.1 = modified_epoch;
+                }
+            } else if percent >= 100 && entry.1.is_none() {
+                entry.1 = modified_epoch;
+            }
+        }
+    }
+
+    merged
+        .into_iter()
+        .map(|(id, (percent, unlock_epoch))| LarpAchievement {
+            title_id: title_id.clone(),
+            id,
+            percent,
+            unlocked: percent >= 100,
+            unlock_epoch: if percent >= 100 { unlock_epoch } else { None },
+        })
+        .collect()
+}
+
+/// Parses LarpCity's `achievements.txt` format (`<id>\t<percent>` per line, `#` comments).
+pub(crate) fn parse_achievements_txt(content: &str) -> BTreeMap<u32, u8> {
+    let mut progress = BTreeMap::new();
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(id_str) = parts.next() else {
+            continue;
+        };
+        let Some(pct_str) = parts.next() else {
+            continue;
+        };
+        if parts.next().is_some() {
+            continue;
+        }
+        let Ok(id) = id_str.parse::<u32>() else {
+            continue;
+        };
+        let Ok(percent) = pct_str.parse::<u8>() else {
+            continue;
+        };
+        if percent > 100 {
+            continue;
+        }
+        let slot = progress.entry(id).or_insert(0);
+        if percent > *slot {
+            *slot = percent;
+        }
+    }
+    progress
+}
+
+fn read_title_id_in_dir(dir: &Path) -> Option<String> {
+    let config = dir.join("MicrosoftGame.Config");
+    let meta = fs::metadata(&config).ok()?;
+    if !meta.is_file() || meta.len() as usize > MAX_CONFIG_BYTES {
+        return None;
+    }
+    let text = fs::read_to_string(&config).ok()?;
+    parse_title_id_from_config(&text)
+}
+
+pub(crate) fn parse_title_id_from_config(xml: &str) -> Option<String> {
+    let open = "<TitleId>";
+    let close = "</TitleId>";
+    let start = xml.find(open)? + open.len();
+    let rest = xml.get(start..)?;
+    let end = rest.find(close)?;
+    let raw = rest[..end].trim();
+    if raw.len() == 8 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(raw.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+fn read_trimmed_line(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 8192 {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(line.trim_matches('"').to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_larp_achievements_txt() {
+        let input = "\
+# larp achievement progress: <id>\\t<percent>, the highest the title reported
+1\t100
+2   45
+2\t80
+3\t101
+bad line
+4\t0
+";
+        let parsed = parse_achievements_txt(input);
+        assert_eq!(parsed.get(&1), Some(&100));
+        assert_eq!(parsed.get(&2), Some(&80));
+        assert_eq!(parsed.get(&3), None);
+        assert_eq!(parsed.get(&4), Some(&0));
+        assert_eq!(parsed.len(), 3);
+    }
+
+    #[test]
+    fn parses_title_id_from_microsoft_game_config() {
+        let xml = r#"<Game configVersion="1"><TitleId>7952987a</TitleId></Game>"#;
+        assert_eq!(parse_title_id_from_config(xml).as_deref(), Some("7952987A"));
+    }
+
+    #[test]
+    fn detects_larp_and_scarlett_executables() {
+        assert!(is_larp_or_xbox_build(
+            Some(r"C:\Larp\bin\larp-xess.exe"),
+            None
+        ));
+        assert!(is_larp_or_xbox_build(
+            Some(r"C:\Games\GTA6\game_scarlett_master.exe"),
+            None
+        ));
+        assert!(is_larp_or_xbox_build(
+            Some(r"C:\Larp\series-x.cmd"),
+            None
+        ));
+        assert!(!is_larp_or_xbox_build(
+            Some(r"C:\Games\HollowKnight\hollow_knight.exe"),
+            None
+        ));
+    }
+}
