@@ -433,26 +433,107 @@ dialog::backdrop { background: var(--backdrop-scrim); }
 .global-achievements h3 { margin-bottom: 9px; font-size: 16px; }
 
 .toast-window, .toast-window body { background: transparent; overflow: hidden; min-width: 0; }
+@keyframes ps-toast-lifecycle {
+  0% { opacity: 0; transform: translateX(-26px) scale(0.96); }
+  9% { opacity: 1; transform: translateX(0) scale(1); }
+  88% { opacity: 1; transform: translateX(0) scale(1); }
+  100% { opacity: 0; transform: translateX(-18px) scale(0.98); }
+}
+@keyframes ps-neon-pulse {
+  0%, 100% {
+    border-color: color-mix(in srgb, var(--accent-primary) 72%, #ffffff 18%);
+    box-shadow:
+      0 0 10px color-mix(in srgb, var(--accent-primary) 55%, transparent),
+      0 0 20px color-mix(in srgb, var(--accent-secondary) 28%, transparent),
+      inset 0 0 10px color-mix(in srgb, var(--accent-primary) 22%, transparent),
+      0 6px 16px rgba(0, 0, 0, 0.55);
+  }
+  50% {
+    border-color: color-mix(in srgb, var(--accent-primary) 95%, #ffffff 30%);
+    box-shadow:
+      0 0 14px color-mix(in srgb, var(--accent-primary) 88%, transparent),
+      0 0 26px color-mix(in srgb, var(--accent-secondary) 52%, transparent),
+      inset 0 0 16px color-mix(in srgb, var(--accent-primary) 40%, transparent),
+      0 6px 18px rgba(0, 0, 0, 0.65);
+  }
+}
+@keyframes ps-neon-sweep {
+  0% { transform: translateX(-130%) skewX(-20deg); opacity: 0; }
+  20% { opacity: 0.45; }
+  60% { opacity: 0.25; }
+  100% { transform: translateX(260%) skewX(-20deg); opacity: 0; }
+}
 .achievement-toast {
+  position: relative;
   display: flex;
   align-items: center;
-  width: calc(100vw - 8px);
-  height: calc(100vh - 8px);
-  margin: 4px;
-  padding: 8px 12px;
-  gap: 11px;
+  width: calc(100vw - 28px);
+  height: calc(100vh - 28px);
+  margin: 14px;
+  padding: 10px 18px 10px 12px;
+  gap: 13px;
   overflow: hidden;
-  border: 1px solid var(--accent-border);
-  border-radius: 13px;
-  background: linear-gradient(138deg, var(--toast-bg-start) 0%, var(--toast-bg-end) 72%);
-  box-shadow: inset 0 1px 0 var(--edge-highlight), 0 2px 4px var(--subtle-shadow);
+  border: 1.5px solid var(--accent-primary);
+  border-radius: 999px;
+  background: linear-gradient(
+    128deg,
+    color-mix(in srgb, var(--bg-surface) 92%, var(--accent-primary) 16%) 0%,
+    rgba(10, 12, 20, 0.94) 55%,
+    color-mix(in srgb, #0a0c14 90%, var(--accent-secondary) 16%) 100%
+  );
+  animation:
+    ps-toast-lifecycle 4.95s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    ps-neon-pulse 1.7s ease-in-out infinite;
 }
-.achievement-toast .achievement-icon { width: 52px; height: 52px; flex-basis: 52px; border-radius: 9px; }
-.toast-copy { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.achievement-toast::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent-primary) 34%, #ffffff 18%) 50%,
+    transparent 100%
+  );
+  animation: ps-neon-sweep 2.6s ease-in-out 0.35s infinite;
+}
+.toast-icon-ring {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border-radius: 50%;
+  background: var(--accent-gradient);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent-primary) 65%, transparent);
+  flex: none;
+}
+.achievement-toast .achievement-icon {
+  width: 54px;
+  height: 54px;
+  flex-basis: 54px;
+  border-radius: 50%;
+  border: 2px solid #0c0e18;
+  overflow: hidden;
+}
+.toast-copy { position: relative; z-index: 1; display: grid; gap: 3px; min-width: 0; flex: 1; }
 .toast-copy > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.toast-label { font-size: 10px; font-weight: 750; color: var(--accent-text); letter-spacing: 0.045em; }
-.toast-copy strong { font-size: 16px; line-height: 1.15; }
-.toast-copy span { color: var(--text-muted); font-size: 12px; }
+.toast-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 760;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--accent-primary) 78%, #ffffff 28%);
+  letter-spacing: 0.08em;
+  text-shadow: 0 0 8px color-mix(in srgb, var(--accent-primary) 65%, transparent);
+}
+.toast-trophy { flex: none; }
+.toast-copy strong { font-size: 15.5px; font-weight: 720; line-height: 1.2; color: #f6f8ff; }
+.toast-copy .toast-game { color: var(--text-muted); font-size: 12px; }
 @media (max-width: 485px) {
   .top-controls { width: 100%; }
   .detail-tabs { margin-inline: 17px; }
@@ -692,13 +773,7 @@ dialog[open] { animation: modal-in 175ms cubic-bezier(.16,.7,.25,1) both; }
 .top-game-cover .artwork-initials { font-size: 16px; }
 .global-dashboard .milestone-list { margin-top: 11px; }
 .achievements-progress progress::-webkit-progress-value { background: var(--accent-gradient); }
-.achievement-toast {
-  position: relative;
-  border-color: var(--accent-border);
-  background: linear-gradient(138deg, var(--toast-bg-start) 0%, var(--toast-bg-end) 72%);
-  box-shadow: inset 0 1px 0 var(--edge-highlight), 0 2px 6px var(--accent-halo);
-}
-.achievement-toast::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--accent-gradient); }
+/* PlayStation-style neon toast styling is defined above. */
 
 @media (max-width: 835px) {
   .topbar { grid-template-columns: minmax(0, 1fr) auto; padding-block: 9px; gap: 8px; }

@@ -45,11 +45,21 @@ export function Toast() {
   if (!toast) return null;
   return (
     <main className="achievement-toast" aria-label={t("Achievement unlocked")}>
-      <AchievementIcon path={toast.icon_path} />
+      <div className="toast-icon-ring">
+        <AchievementIcon path={toast.icon_path} />
+      </div>
       <div className="toast-copy">
-        <p className="toast-label">{t("Achievement Unlocked")}</p>
+        <p className="toast-label">
+          <svg className="toast-trophy" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M6 3h12v3h3v3a5 5 0 0 1-4.3 4.95A6.01 6.01 0 0 1 13 16.92V19h4v2H7v-2h4v-2.08a6.01 6.01 0 0 1-3.7-2.97A5 5 0 0 1 3 9V6h3V3Zm-1 5v1a3 3 0 0 0 2.09 2.86A6 6 0 0 1 7 11V8H5Zm14 0h-2v3c0 .3-.03.58-.09.86A3 3 0 0 0 19 9V8Z"
+            />
+          </svg>
+          <span>{t("Achievement Unlocked")}</span>
+        </p>
         <strong>{toast.localize_title ? text(toast.title) : toast.title}</strong>
-        <span>{toast.game_title}</span>
+        <span className="toast-game">{toast.game_title}</span>
       </div>
     </main>
   );

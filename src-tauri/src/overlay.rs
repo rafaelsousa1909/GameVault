@@ -176,10 +176,9 @@ fn show_without_activation(
         .primary_monitor()?
         .ok_or("Primary monitor is unavailable.")?;
     let work = monitor.work_area();
-    let size = window.outer_size()?;
     let gap = (18.0 * monitor.scale_factor()).round() as i32;
-    let x = work.position.x + work.size.width.saturating_sub(size.width) as i32 - gap;
-    let y = work.position.y + work.size.height.saturating_sub(size.height) as i32 - gap;
+    let x = work.position.x + gap;
+    let y = work.position.y + gap;
     let required = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT).0 as isize;
     // The WebView is built hidden. Show it through Win32 without activating the window.
     unsafe {
