@@ -185,13 +185,15 @@ pub(crate) fn scan_game_achievements(
     launch_args: Option<&str>,
     custom_paths: &[String],
 ) -> Vec<LarpAchievement> {
-    let Some(title_id) = extract_title_id(exe_path, launch_args) else {
-        return Vec::new();
-    };
     let roots = candidate_data_roots(exe_path, custom_paths);
     if roots.is_empty() {
         return Vec::new();
     }
+    let title_id = extract_title_id(exe_path, launch_args)
+        .or_else(|| find_single_title_id_in_roots(&roots));
+    let Some(title_id) = title_id else {
+        return Vec::new();
+    };
 
     let mut merged: BTreeMap<u32, (u8, Option<i64>)> = BTreeMap::new();
     for root in roots {
@@ -304,8 +306,41 @@ fn read_trimmed_line(path: &Path) -> Option<String> {
         return None;
     }
     let text = fs::read_to_string(path).ok()?;
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(|l| l.trim_start_matches('\u{feff}').trim())
+        .find(|l| !l.is_empty())?;
     Some(line.trim_matches('"').to_owned())
+}
+
+fn find_single_title_id_in_roots(roots: &[PathBuf]) -> Option<String> {
+    let mut found = None;
+    for root in roots {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let folder = entry.path();
+            if !folder.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.len() == 8
+                && name.bytes().all(|b| b.is_ascii_hexdigit())
+                && (folder.join("achievements.txt").is_file()
+                    || folder.join("settings.ini").is_file())
+            {
+                let upper = name.to_ascii_uppercase();
+                match &found {
+                    None => found = Some(upper),
+                    Some(prev) if prev == &upper => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -333,8 +368,16 @@ bad line
 
     #[test]
     fn parses_title_id_from_microsoft_game_config() {
-        let xml = r#"<Game configVersion="1"><TitleId>7952987a</TitleId></Game>"#;
+        let xml = "\u{feff}<Game configVersion=\"1\"><TitleId>7952987a</TitleId></Game>";
         assert_eq!(parse_title_id_from_config(xml).as_deref(), Some("7952987A"));
+    }
+
+    #[test]
+    fn strips_utf8_bom_when_reading_game_dir_txt() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("game-dir.txt");
+        fs::write(&file, "\u{feff}C:\\Games\\GTA6\r\n").unwrap();
+        assert_eq!(read_trimmed_line(&file).as_deref(), Some("C:\\Games\\GTA6"));
     }
 
     #[test]
