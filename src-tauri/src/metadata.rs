@@ -106,6 +106,18 @@ impl MetadataService {
         }
     }
 
+    pub fn cache_local_banner(&self, game_id: i64, source: &Path) -> Option<String> {
+        let meta = std::fs::metadata(source).ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 20 * 1024 * 1024 {
+            return None;
+        }
+        let bytes = std::fs::read(source).ok()?;
+        let ext = detect_image_extension(&bytes)?;
+        let destination = self.artwork.join(format!("local_{game_id}_banner.{ext}"));
+        save_artwork(&destination, &bytes).ok()?;
+        Some(destination.to_string_lossy().into_owned())
+    }
+
     fn client(&self) -> Result<&Client, String> {
         if let Some(client) = self.client.get() {
             return Ok(client);

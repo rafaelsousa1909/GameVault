@@ -291,6 +291,10 @@ dialog::backdrop { background: var(--backdrop-scrim); }
 
 .detail-hero { position: relative; display: flex; align-items: end; min-height: clamp(180px, 41vw, 280px); padding: 25px; }
 .artwork-hero img { object-position: center; }
+.artwork-hero[data-soft-backdrop="true"] img {
+  filter: blur(22px) saturate(1.25) brightness(0.68);
+  transform: scale(1.14);
+}
 .artwork-hero::after { background: linear-gradient(to top, var(--bg-surface) 1%, var(--hero-fade-middle) 30%, var(--media-edge) 68%); }
 .artwork-hero .artwork-initials { font-size: 92px; opacity: 0.45; }
 .detail-heading { position: relative; min-width: 0; }

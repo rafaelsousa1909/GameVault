@@ -71,16 +71,32 @@ export function Artwork({
   type: "poster" | "hero";
 }) {
   const [failedPath, setFailedPath] = useState<string | null>(null);
+  const [softBackdropPath, setSoftBackdropPath] = useState<string | null>(null);
   const initials = title.trim().split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("");
+  const softBackdrop = type === "hero" && Boolean(path && softBackdropPath === path);
 
   return (
-    <div className={`artwork artwork-${type}`} data-palette={gameId % 4} aria-hidden="true">
+    <div
+      className={`artwork artwork-${type}`}
+      data-palette={gameId % 4}
+      data-soft-backdrop={softBackdrop || undefined}
+      aria-hidden="true"
+    >
       {path && path !== failedPath ? (
         <img
           src={convertFileSrc(path)}
           alt=""
           loading={type === "poster" ? "lazy" : undefined}
           decoding="async"
+          onLoad={(event) => {
+            if (type !== "hero") return;
+            const { naturalWidth, naturalHeight } = event.currentTarget;
+            if (naturalWidth > 0 && (naturalWidth < 640 || naturalHeight >= naturalWidth)) {
+              setSoftBackdropPath(path);
+            } else if (softBackdropPath === path) {
+              setSoftBackdropPath(null);
+            }
+          }}
           onError={() => setFailedPath(path)}
         />
       ) : (

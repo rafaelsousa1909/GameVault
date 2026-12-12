@@ -431,9 +431,10 @@ pub(crate) async fn apply_catalog_metadata(
     let engine = engine.inner().clone();
     let key_reader = database.clone();
     let rawg_key = query(move || key_reader.rawg_api_key()).await?;
-    let details = metadata
+    let mut details = metadata
         .resolve_catalog_metadata(&candidate, rawg_key.as_deref())
         .await?;
+    apply_local_banner_if_needed(&database, &metadata, game_id, &mut details).await;
     let _update = metadata.lock_game(game_id).await;
     let saver = database.clone();
     if !query(move || saver.apply_metadata(game_id, &details, false)).await? {
@@ -501,7 +502,7 @@ pub(crate) async fn refresh_game_metadata(
     let reader = database.clone();
     let ((title, app_id, source, source_id), rawg_key) =
         query(move || Ok((reader.game_refresh_target(game_id)?, reader.rawg_api_key()?))).await?;
-    let details = if let Some(id) = app_id {
+    let mut details = if let Some(id) = app_id {
         metadata.details(steam_id(id)?).await?
     } else {
         let candidates = metadata
@@ -526,6 +527,7 @@ pub(crate) async fn refresh_game_metadata(
             .resolve_catalog_metadata(&chosen, rawg_key.as_deref())
             .await?
     };
+    apply_local_banner_if_needed(&database, &metadata, game_id, &mut details).await;
     let _update = metadata.lock_game(game_id).await;
     let saver = database.clone();
     if !query(move || saver.apply_metadata(game_id, &details, true)).await? {
@@ -547,6 +549,37 @@ pub(crate) async fn refresh_game_metadata(
         }
     });
     Ok(())
+}
+
+async fn apply_local_banner_if_needed(
+    database: &Database,
+    metadata: &Arc<MetadataService>,
+    game_id: i64,
+    details: &mut crate::metadata::GameMetadata,
+) {
+    if details.banner_path.is_some() && details.metadata_source.as_deref() != Some("Wiki") {
+        return;
+    }
+    let reader = database.clone();
+    let Ok((_, _, _, _, exe_path, launch_args)) =
+        query(move || reader.game_achievement_context(game_id)).await
+    else {
+        return;
+    };
+    let metadata_clone = metadata.clone();
+    if let Ok(Some(cached)) = query(move || {
+        let Some(splash) = crate::achievements::larp::find_local_banner_image(
+            exe_path.as_deref(),
+            launch_args.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        Ok(metadata_clone.cache_local_banner(game_id, &splash))
+    })
+    .await
+    {
+        details.banner_path = Some(cached);
+    }
 }
 
 #[tauri::command]

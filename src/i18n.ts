@@ -187,6 +187,7 @@ const pt = {
   "Executable linked.": "Executável associado.",
   "← Back to Library": "← Voltar à biblioteca",
   "{time} played": "{time} de jogo",
+  "{hours} hours": "{hours} horas",
   "Link Executable": "Associar executável",
   "Game details": "Detalhes do jogo",
   "Overview": "Visão geral",

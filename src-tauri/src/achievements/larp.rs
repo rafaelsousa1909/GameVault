@@ -65,6 +65,88 @@ pub(crate) fn is_larp_or_xbox_build(exe_path: Option<&str>, launch_args: Option<
     false
 }
 
+/// Finds a local widescreen HD splash image (`SplashScreenImage` from `MicrosoftGame.Config`,
+/// e.g. `xbs_splash.png`) for a local Xbox / LarpCity game build.
+pub(crate) fn find_local_banner_image(
+    exe_path: Option<&str>,
+    launch_args: Option<&str>,
+) -> Option<PathBuf> {
+    let dir = find_xbox_game_dir(exe_path, launch_args)?;
+    let config = dir.join("MicrosoftGame.Config");
+    let mut candidates = Vec::new();
+    if let Ok(meta) = fs::metadata(&config) {
+        if meta.is_file() && meta.len() as usize <= MAX_CONFIG_BYTES {
+            if let Ok(xml) = fs::read_to_string(&config) {
+                if let Some(name) = parse_splash_image_from_config(&xml) {
+                    candidates.push(name);
+                }
+            }
+        }
+    }
+    candidates.push("xbs_splash.png".to_owned());
+
+    for name in candidates {
+        if name.contains("..") || name.contains('/') || name.contains('\\') {
+            continue;
+        }
+        let path = dir.join(&name);
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() && meta.len() > 0 && meta.len() <= 20 * 1024 * 1024 {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn find_xbox_game_dir(exe_path: Option<&str>, launch_args: Option<&str>) -> Option<PathBuf> {
+    if let Some(exe) = exe_path {
+        let path = Path::new(exe);
+        if let Some(dir) = path.parent() {
+            if dir.join("MicrosoftGame.Config").is_file() {
+                return Some(dir.to_path_buf());
+            }
+            for candidate in [Some(dir), dir.parent()] {
+                if let Some(base) = candidate {
+                    let game_dir_file = base.join("game-dir.txt");
+                    if let Some(game_dir) = read_trimmed_line(&game_dir_file) {
+                        let resolved = PathBuf::from(&game_dir);
+                        if resolved.join("MicrosoftGame.Config").is_file() {
+                            return Some(resolved);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(args) = launch_args {
+        for token in args.split_whitespace() {
+            let trimmed = token.trim_matches('"');
+            let candidate = Path::new(trimmed);
+            let dir = if candidate.is_dir() {
+                Some(candidate)
+            } else {
+                candidate.parent()
+            };
+            if let Some(dir) = dir {
+                if dir.join("MicrosoftGame.Config").is_file() {
+                    return Some(dir.to_path_buf());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_splash_image_from_config(xml: &str) -> Option<String> {
+    let needle = "SplashScreenImage=\"";
+    let start = xml.find(needle)? + needle.len();
+    let rest = xml.get(start..)?;
+    let end = rest.find('"')?;
+    let name = rest[..end].trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 /// Extracts the 8-character uppercase hex `<TitleId>` from `MicrosoftGame.Config`
 /// beside the executable, or by following LarpCity's `game-dir.txt`.
 pub(crate) fn extract_title_id(exe_path: Option<&str>, launch_args: Option<&str>) -> Option<String> {
@@ -368,8 +450,12 @@ bad line
 
     #[test]
     fn parses_title_id_from_microsoft_game_config() {
-        let xml = "\u{feff}<Game configVersion=\"1\"><TitleId>7952987a</TitleId></Game>";
+        let xml = "\u{feff}<Game configVersion=\"1\"><TitleId>7952987a</TitleId><ShellVisuals SplashScreenImage=\"xbs_splash.png\" /></Game>";
         assert_eq!(parse_title_id_from_config(xml).as_deref(), Some("7952987A"));
+        assert_eq!(
+            parse_splash_image_from_config(xml).as_deref(),
+            Some("xbs_splash.png")
+        );
     }
 
     #[test]

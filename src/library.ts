@@ -78,11 +78,17 @@ export type SteamInstall = {
 };
 
 export function playtime(seconds: number) {
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  const safe = Math.max(0, seconds);
+  if (safe < 3600) {
+    return `${Math.floor(safe / 60)} min`;
+  }
+  const hours = (safe / 3600).toFixed(1);
+  return currentTranslator()("{hours} hours", { hours });
 }
 
 export function sessionTime(seconds: number) {
-  return `${playtime(seconds)} ${String(seconds % 60).padStart(2, "0")}s`;
+  const safe = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(safe / 3600)}h ${Math.floor((safe % 3600) / 60)}m ${String(safe % 60).padStart(2, "0")}s`;
 }
 
 export function errorText(error: unknown) {
