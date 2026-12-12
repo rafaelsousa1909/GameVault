@@ -224,8 +224,11 @@ export function App({ initialTheme, firstRun }: { initialTheme: ThemeSettings; f
             ))}
           </div>
           <div className="library-query">
-          <label><input type="checkbox" checked={installed} onChange={e=>setInstalled(e.target.checked)}/>{t("Installed only")}</label>
-          <button type="button" aria-pressed={list} onClick={()=>{setList(!list);localStorage.setItem("library-view",list?"grid":"list");}}>{t("List view")}</button>
+          <label className="installed-toggle" data-checked={installed}>
+            <input type="checkbox" checked={installed} onChange={e=>setInstalled(e.target.checked)}/>
+            <span>{t("Installed only")}</span>
+          </label>
+          <button type="button" className="view-toggle" aria-pressed={list} onClick={()=>{setList(!list);localStorage.setItem("library-view",list?"grid":"list");}}>{t("List view")}</button>
           <label className="library-search">
             <span className="search-icon" aria-hidden="true" />
             <input type="search" aria-label={t("Search library")} placeholder={t("Search library")} value={search} onChange={(event) => setSearch(event.target.value)} />

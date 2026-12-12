@@ -124,7 +124,7 @@ h1 { font-family: var(--heading); font-size: clamp(36px, 5vw, 51px); line-height
 .library-actions { display: flex; gap: 9px; }
 .library-actions button { min-height: 40px; white-space: nowrap; }
 .button-plus { padding-right: 3px; font-size: 16px; }
-.library-controls { margin-bottom: 22px; }
+.library-controls { margin-bottom: 22px; flex-wrap: wrap; row-gap: 10px; }
 .filters { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .filters button { min-height: 33px; border-color: transparent; background: transparent; color: var(--text-muted); }
 .filters button[aria-pressed="true"], .filters button[aria-pressed="true"]:hover {
@@ -861,9 +861,53 @@ input[type="checkbox"], input[type="color"] { -webkit-user-select: none; user-se
 .overview-actions .danger-link { width: 100%; padding-inline: 10px; }
 .game-detail .sessions :is(th,td) { padding: 12px 14px; }
 .library-query, .detail-launch-row { display: flex; align-items: center; gap: 8px; }
-.library-query { min-width: 0; }
-.library-query .library-search { min-width: 0; }
-.library-sort { background: var(--bg-surface); font-size: 13px; }
+.library-query { min-width: 0; flex-wrap: wrap; }
+.installed-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 37px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.installed-toggle:hover, .installed-toggle[data-checked="true"] {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.installed-toggle[data-checked="true"] {
+  border-color: var(--accent-border);
+}
+.installed-toggle input {
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+.view-toggle {
+  min-height: 37px;
+  white-space: nowrap;
+  flex: none;
+}
+.view-toggle[aria-pressed="true"], .view-toggle[aria-pressed="true"]:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--accent-border);
+}
+.library-query .library-search { min-width: 160px; flex: 1 1 190px; }
+.library-sort { background: var(--bg-surface); font-size: 13px; flex: none; white-space: nowrap; }
 .detail-launch-row { flex-wrap: wrap; gap: 10px 16px; margin-top: 8px; }
 .detail-launch-row p { margin: 0; }
 .launch-game, .quick-launch { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
