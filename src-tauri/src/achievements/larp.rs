@@ -25,6 +25,7 @@ pub(crate) fn is_larp_or_xbox_build(exe_path: Option<&str>, launch_args: Option<
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
             let lower = name.to_ascii_lowercase();
             if lower.contains("larp")
+                || lower.contains("vodka")
                 || lower.contains("scarlett")
                 || lower == "series-x.cmd"
                 || lower == "series-s.cmd"
@@ -35,14 +36,19 @@ pub(crate) fn is_larp_or_xbox_build(exe_path: Option<&str>, launch_args: Option<
         if let Some(dir) = path.parent() {
             if dir.join("MicrosoftGame.Config").is_file()
                 || dir.join("game-dir.txt").is_file()
+                || dir.join("play.txt").is_file()
                 || dir.join("larp.exe").is_file()
                 || dir.join("larp-xess.exe").is_file()
+                || dir.join("vodka.exe").is_file()
+                || dir.join("vodka-launcher.exe").is_file()
             {
                 return true;
             }
             if let Some(parent) = dir.parent() {
                 if parent.join("game-dir.txt").is_file()
-                    && (dir.join("larp.exe").is_file() || dir.join("larp-xess.exe").is_file())
+                    && (dir.join("larp.exe").is_file()
+                        || dir.join("larp-xess.exe").is_file()
+                        || dir.join("vodka.exe").is_file())
                 {
                     return true;
                 }
@@ -53,6 +59,7 @@ pub(crate) fn is_larp_or_xbox_build(exe_path: Option<&str>, launch_args: Option<
     if let Some(args) = launch_args {
         let lower = args.to_ascii_lowercase();
         if lower.contains("larp")
+            || lower.contains("vodka")
             || lower.contains("game_scarlett")
             || lower.contains("microsoftgame.config")
             || lower.contains("series-x.cmd")
@@ -108,11 +115,20 @@ fn find_xbox_game_dir(exe_path: Option<&str>, launch_args: Option<&str>) -> Opti
             }
             for candidate in [Some(dir), dir.parent()] {
                 if let Some(base) = candidate {
-                    let game_dir_file = base.join("game-dir.txt");
-                    if let Some(game_dir) = read_trimmed_line(&game_dir_file) {
-                        let resolved = PathBuf::from(&game_dir);
-                        if resolved.join("MicrosoftGame.Config").is_file() {
-                            return Some(resolved);
+                    for pointer in ["game-dir.txt", "play.txt"] {
+                        let game_dir_file = base.join(pointer);
+                        if let Some(raw_target) = read_trimmed_line(&game_dir_file) {
+                            let resolved = PathBuf::from(&raw_target);
+                            let dir_candidate = if resolved.is_dir() {
+                                Some(resolved.as_path())
+                            } else {
+                                resolved.parent()
+                            };
+                            if let Some(game_dir) = dir_candidate {
+                                if game_dir.join("MicrosoftGame.Config").is_file() {
+                                    return Some(game_dir.to_path_buf());
+                                }
+                            }
                         }
                     }
                 }
@@ -150,42 +166,11 @@ pub(crate) fn parse_splash_image_from_config(xml: &str) -> Option<String> {
 /// Extracts the 8-character uppercase hex `<TitleId>` from `MicrosoftGame.Config`
 /// beside the executable, or by following LarpCity's `game-dir.txt`.
 pub(crate) fn extract_title_id(exe_path: Option<&str>, launch_args: Option<&str>) -> Option<String> {
-    if let Some(exe) = exe_path {
-        let path = Path::new(exe);
-        if let Some(dir) = path.parent() {
-            if let Some(id) = read_title_id_in_dir(dir) {
-                return Some(id);
-            }
-            // If exe_path is Larp\series-x.cmd or Larp\bin\larp.exe, follow game-dir.txt.
-            for candidate in [Some(dir), dir.parent()] {
-                if let Some(base) = candidate {
-                    let game_dir_file = base.join("game-dir.txt");
-                    if let Some(game_dir) = read_trimmed_line(&game_dir_file) {
-                        if let Some(id) = read_title_id_in_dir(Path::new(&game_dir)) {
-                            return Some(id);
-                        }
-                    }
-                }
-            }
+    if let Some(dir) = find_xbox_game_dir(exe_path, launch_args) {
+        if let Some(id) = read_title_id_in_dir(&dir) {
+            return Some(id);
         }
     }
-
-    if let Some(args) = launch_args {
-        for token in args.split_whitespace() {
-            let trimmed = token.trim_matches('"');
-            let candidate = Path::new(trimmed);
-            if candidate.is_dir() {
-                if let Some(id) = read_title_id_in_dir(candidate) {
-                    return Some(id);
-                }
-            } else if let Some(parent) = candidate.parent() {
-                if let Some(id) = read_title_id_in_dir(parent) {
-                    return Some(id);
-                }
-            }
-        }
-    }
-
     None
 }
 
@@ -239,13 +224,22 @@ pub(crate) fn candidate_data_roots(
         }
     }
 
-    // Shallow scan of %USERPROFILE%\Downloads\larp* for standard LarpCity zip extractions.
+    // Standard VODKA / LarpCity user data directories.
+    if let Some(roaming) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        push_if_dir(PathBuf::from(roaming).join("app.vglalala.vodka-rdna").join("data"));
+    }
+    if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        push_if_dir(PathBuf::from(local).join("larp").join("data"));
+    }
+    push_if_dir(PathBuf::from(r"F:\UserData\vodka-rdna-launcher\data"));
+
+    // Shallow scan of %USERPROFILE%\Downloads\larp* and vodka* for standard zip extractions.
     if let Some(home) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
         let downloads = PathBuf::from(home).join("Downloads");
         if let Ok(entries) = fs::read_dir(&downloads) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if !name.contains("larp") {
+                if !name.contains("larp") && !name.contains("vodka") {
                     continue;
                 }
                 let folder = entry.path();
@@ -478,6 +472,10 @@ bad line
         ));
         assert!(is_larp_or_xbox_build(
             Some(r"C:\Larp\series-x.cmd"),
+            None
+        ));
+        assert!(is_larp_or_xbox_build(
+            Some(r"C:\Vodka\vodka.exe"),
             None
         ));
         assert!(!is_larp_or_xbox_build(

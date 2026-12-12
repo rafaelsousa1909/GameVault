@@ -1279,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "gamevault"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "chrono",
  "discord-rich-presence",
