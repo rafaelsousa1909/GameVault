@@ -4,7 +4,7 @@ use crate::{
     tracker::TrackingStatus,
 };
 use discord_rich_presence::{
-    activity::{Activity, Assets, Timestamps},
+    activity::{Activity, ActivityType, Assets, StatusDisplayType, Timestamps},
     DiscordIpc, DiscordIpcClient,
 };
 use reqwest::Url;
@@ -76,6 +76,18 @@ fn discord_hover_text(title: &str) -> String {
         format!("{trimmed} ")
     } else {
         trimmed.chars().take(120).collect()
+    }
+}
+
+fn discord_game_name(title: &str) -> String {
+    let trimmed = title.trim();
+    let count = trimmed.chars().count();
+    if count == 0 {
+        LOGO_TEXT.into()
+    } else if count == 1 {
+        format!("{trimmed} ")
+    } else {
+        trimmed.chars().take(100).collect()
     }
 }
 
@@ -181,7 +193,6 @@ fn run(database: Database, receiver: mpsc::Receiver<Update>) {
             client = Some((id.into(), connection));
         }
         let portuguese = database.language().is_ok_and(|language| language == "pt");
-        let detail = if portuguese { "A jogar" } else { "Playing" };
         let label = if portuguese {
             "Conquistas"
         } else {
@@ -196,10 +207,7 @@ fn run(database: Database, receiver: mpsc::Receiver<Update>) {
             Ok((unlocked, total)) if total > 0 => format!("{label}: {unlocked} / {total}"),
             _ => fallback.into(),
         };
-        let details: String = format!("{detail} {}", status.title)
-            .chars()
-            .take(100)
-            .collect();
+        let game_name = discord_game_name(&status.title);
         let (cover_url, banner_url, steam_app_id) = database
             .discord_game_artwork(status.game_id)
             .unwrap_or((None, None, None));
@@ -209,7 +217,7 @@ fn run(database: Database, receiver: mpsc::Receiver<Update>) {
             banner_url.as_deref(),
             steam_app_id,
         );
-        let payload = (details, state, status.started_epoch, assets);
+        let payload = (game_name, state, status.started_epoch, assets);
         if last_activity.as_ref() == Some(&payload) {
             continue;
         }
@@ -220,7 +228,9 @@ fn run(database: Database, receiver: mpsc::Receiver<Update>) {
             activity_assets = activity_assets.small_image(small_img).small_text(small_txt);
         }
         let activity = Activity::new()
+            .activity_type(ActivityType::Playing)
             .details(payload.0.as_str())
+            .status_display_type(StatusDisplayType::Details)
             .state(payload.1.as_str())
             .timestamps(Timestamps::new().start(payload.2))
             .assets(activity_assets);
