@@ -286,24 +286,24 @@ fn process_larp_update(app: &AppHandle, database: &Database, notify: bool) -> Re
         }
         let entries: Vec<AchievementWrite> = items
             .into_iter()
+            .filter(|item| item.unlocked)
             .map(|item| AchievementWrite {
                 api_name: format!("larp:{}:{}", item.title_id, item.id),
                 title: format!("Achievement #{}", item.id),
-                description: Some(if item.unlocked {
-                    "Unlocked in LarpCity (100%).".into()
-                } else {
-                    format!("LarpCity progress: {}%.", item.percent)
-                }),
+                description: None,
                 icon_path: None,
                 icon_gray_path: None,
                 source: "local_emu",
                 grade: None,
                 rarity: None,
-                has_definition: true,
-                unlocked: item.unlocked,
+                has_definition: false,
+                unlocked: true,
                 unlock_epoch: item.unlock_epoch,
             })
             .collect();
+        if entries.is_empty() {
+            continue;
+        }
         let since = playing_since(app, Some(game_id));
         let unlocks = database.write_non_steam_achievements(game_id, &entries, since)?;
         if !unlocks.is_empty() {

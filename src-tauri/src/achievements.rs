@@ -300,6 +300,11 @@ impl AchievementEngine {
 
         let prefer_ps3 = rpcs3::is_rpcs3_configured(exe_path, launch_args);
         let is_larp_xbox = !prefer_ps3 && larp::is_larp_or_xbox_build(exe_path, launch_args);
+        let larp_title_id = if is_larp_xbox {
+            larp::extract_title_id(exe_path, launch_args)
+        } else {
+            None
+        };
         let scan_title = title.to_owned();
         let scan_exe = exe_path.map(str::to_owned);
         let scan_args = launch_args.map(str::to_owned);
@@ -330,7 +335,6 @@ impl AchievementEngine {
             self.trophies.fetch_for_game(
                 title,
                 prefer_ps3,
-                is_larp_xbox,
                 metadata_source,
                 metadata_id,
                 settings.rawg_api_key.as_deref(),
@@ -393,6 +397,10 @@ impl AchievementEngine {
             .await;
 
         let mut writes = Vec::new();
+        let mut larp_by_id: HashMap<u32, larp::LarpAchievement> = larp_achievements
+            .into_iter()
+            .map(|item| (item.id, item))
+            .collect();
         if !external.is_empty() {
             let mut rpcs3_by_api: HashMap<String, &rpcs3::Rpcs3Trophy> = rpcs3_trophies
                 .iter()
@@ -403,32 +411,65 @@ impl AchievementEngine {
                 .map(|t| (normalized_title(&t.title), t))
                 .collect();
 
+            let mut xbox_index: u32 = 0;
             for (idx, ext) in external.into_iter().enumerate() {
+                if is_larp_xbox
+                    && ext
+                        .grade
+                        .as_deref()
+                        .is_some_and(|g| g.eq_ignore_ascii_case("platinum"))
+                {
+                    // Xbox games do not have a PlayStation Platinum trophy; skip it so 1-based IDs align.
+                    continue;
+                }
+                if is_larp_xbox {
+                    xbox_index += 1;
+                }
+                let matched_larp = if is_larp_xbox {
+                    larp_by_id.remove(&xbox_index)
+                } else {
+                    None
+                };
                 let matched_rpcs3 = rpcs3_by_api
                     .remove(&ext.api_name)
                     .or_else(|| rpcs3_by_title.get(&normalized_title(&ext.title)).copied());
-                let local_unlocked = matched_rpcs3.is_some_and(|r| r.unlocked);
-                let local_epoch = matched_rpcs3.and_then(|r| r.unlock_epoch);
+                let local_unlocked = matched_larp.as_ref().is_some_and(|l| l.unlocked)
+                    || matched_rpcs3.is_some_and(|r| r.unlocked);
+                let local_epoch = matched_larp
+                    .as_ref()
+                    .and_then(|l| l.unlock_epoch)
+                    .or_else(|| matched_rpcs3.and_then(|r| r.unlock_epoch));
                 let icon_path = cached_icons.get(idx).cloned().flatten().or_else(|| {
                     matched_rpcs3
                         .and_then(|r| r.icon_file.as_ref())
                         .map(|p| p.to_string_lossy().into_owned())
                 });
-                let grade = ext
-                    .grade
-                    .or_else(|| matched_rpcs3.and_then(|r| r.grade.clone()));
+                let grade = if is_larp_xbox {
+                    None
+                } else {
+                    ext.grade
+                        .or_else(|| matched_rpcs3.and_then(|r| r.grade.clone()))
+                };
+                let api_name = if let Some(ref tid) = larp_title_id {
+                    format!("larp:{tid}:{xbox_index}")
+                } else {
+                    ext.api_name
+                };
+                let source = if local_unlocked {
+                    "local_emu"
+                } else if is_larp_xbox {
+                    "community"
+                } else {
+                    ext.source
+                };
 
                 writes.push(AchievementWrite {
-                    api_name: ext.api_name,
+                    api_name,
                     title: ext.title,
                     description: ext.description,
                     icon_path,
                     icon_gray_path: None,
-                    source: if local_unlocked {
-                        "local_emu"
-                    } else {
-                        ext.source
-                    },
+                    source,
                     grade,
                     rarity: ext.rarity,
                     has_definition: true,
@@ -480,7 +521,7 @@ impl AchievementEngine {
             }
         }
 
-        for item in larp_achievements {
+        for (_, item) in larp_by_id {
             writes.push(AchievementWrite {
                 api_name: format!("larp:{}:{}", item.title_id, item.id),
                 title: format!("Achievement #{}", item.id),
