@@ -535,7 +535,7 @@ impl AchievementEngine {
                 source: "local_emu",
                 grade: None,
                 rarity: None,
-                has_definition: true,
+                has_definition: false,
                 unlocked: item.unlocked,
                 unlock_epoch: item.unlock_epoch,
             });
