@@ -26,9 +26,12 @@ pub(crate) fn is_larp_or_xbox_build(exe_path: Option<&str>, launch_args: Option<
             let lower = name.to_ascii_lowercase();
             if lower.contains("larp")
                 || lower.contains("vodka")
+                || lower.contains("victory")
+                || lower.contains("bogdy")
                 || lower.contains("scarlett")
                 || lower == "series-x.cmd"
                 || lower == "series-s.cmd"
+                || lower == "jugar.cmd"
             {
                 return true;
             }
@@ -36,19 +39,25 @@ pub(crate) fn is_larp_or_xbox_build(exe_path: Option<&str>, launch_args: Option<
         if let Some(dir) = path.parent() {
             if dir.join("MicrosoftGame.Config").is_file()
                 || dir.join("game-dir.txt").is_file()
+                || dir.join("game-folder.txt").is_file()
                 || dir.join("play.txt").is_file()
                 || dir.join("larp.exe").is_file()
                 || dir.join("larp-xess.exe").is_file()
                 || dir.join("vodka.exe").is_file()
                 || dir.join("vodka-launcher.exe").is_file()
+                || dir.join("victory-amd.exe").is_file()
+                || dir.join("bogdy.exe").is_file()
             {
                 return true;
             }
             if let Some(parent) = dir.parent() {
-                if parent.join("game-dir.txt").is_file()
+                if (parent.join("game-dir.txt").is_file()
+                    || parent.join("game-folder.txt").is_file())
                     && (dir.join("larp.exe").is_file()
                         || dir.join("larp-xess.exe").is_file()
-                        || dir.join("vodka.exe").is_file())
+                        || dir.join("vodka.exe").is_file()
+                        || dir.join("victory-amd.exe").is_file()
+                        || dir.join("bogdy.exe").is_file())
                 {
                     return true;
                 }
@@ -60,10 +69,13 @@ pub(crate) fn is_larp_or_xbox_build(exe_path: Option<&str>, launch_args: Option<
         let lower = args.to_ascii_lowercase();
         if lower.contains("larp")
             || lower.contains("vodka")
+            || lower.contains("victory")
+            || lower.contains("bogdy")
             || lower.contains("game_scarlett")
             || lower.contains("microsoftgame.config")
             || lower.contains("series-x.cmd")
             || lower.contains("series-s.cmd")
+            || lower.contains("jugar.cmd")
         {
             return true;
         }
@@ -115,7 +127,7 @@ fn find_xbox_game_dir(exe_path: Option<&str>, launch_args: Option<&str>) -> Opti
             }
             for candidate in [Some(dir), dir.parent()] {
                 if let Some(base) = candidate {
-                    for pointer in ["game-dir.txt", "play.txt"] {
+                    for pointer in ["game-dir.txt", "game-folder.txt", "play.txt"] {
                         let game_dir_file = base.join(pointer);
                         if let Some(raw_target) = read_trimmed_line(&game_dir_file) {
                             let resolved = PathBuf::from(&raw_target);
@@ -229,17 +241,22 @@ pub(crate) fn candidate_data_roots(
         push_if_dir(PathBuf::from(roaming).join("app.vglalala.vodka-rdna").join("data"));
     }
     if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        push_if_dir(PathBuf::from(local).join("larp").join("data"));
+        push_if_dir(PathBuf::from(&local).join("larp").join("data"));
+        push_if_dir(PathBuf::from(local).join("VIctoryBogdy").join("data"));
     }
     push_if_dir(PathBuf::from(r"F:\UserData\vodka-rdna-launcher\data"));
 
-    // Shallow scan of %USERPROFILE%\Downloads\larp* and vodka* for standard zip extractions.
+    // Shallow scan of %USERPROFILE%\Downloads\larp*, vodka*, and victory* for standard zip extractions.
     if let Some(home) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
         let downloads = PathBuf::from(home).join("Downloads");
         if let Ok(entries) = fs::read_dir(&downloads) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if !name.contains("larp") && !name.contains("vodka") {
+                if !name.contains("larp")
+                    && !name.contains("vodka")
+                    && !name.contains("victory")
+                    && !name.contains("bogdy")
+                {
                     continue;
                 }
                 let folder = entry.path();

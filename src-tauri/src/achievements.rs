@@ -344,6 +344,8 @@ impl AchievementEngine {
         let unavailable = local_rpcs3.is_err() || external_res.is_err();
         let rpcs3_trophies = local_rpcs3.unwrap_or_default();
         let larp_achievements = local_larp.unwrap_or_default();
+        let larp_title_id = larp_title_id
+            .or_else(|| larp_achievements.first().map(|item| item.title_id.clone()));
         let mut external = external_res.unwrap_or_default();
 
         // Optional fallback for PC/GOG/Wiki games when the user has a Steam API key configured.
