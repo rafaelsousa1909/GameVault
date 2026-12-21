@@ -4,6 +4,7 @@ mod commands;
 mod db;
 mod discord;
 mod emulator;
+mod gdrive;
 mod metadata;
 mod overlay;
 mod roms;
@@ -150,6 +151,13 @@ pub fn run() {
             commands::export_backup,
             commands::flush_for_update,
             commands::import_backup,
+            commands::get_gdrive_status,
+            commands::save_gdrive_config,
+            commands::connect_gdrive,
+            commands::disconnect_gdrive,
+            commands::gdrive_backup_now,
+            commands::gdrive_restore_backup,
+            commands::open_gdrive_console_page,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
             commands::test_achievement_toast,

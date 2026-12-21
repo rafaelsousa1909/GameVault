@@ -420,6 +420,7 @@ impl Worker {
                     game_id,
                     session.status.started_epoch,
                 );
+                crate::gdrive::trigger_auto_backup(self.app.clone(), self.database.clone());
             }
             *self.status.lock().expect("tracker status lock") = None;
             self.app.state::<crate::discord::Presence>().session(None);

@@ -51,7 +51,7 @@ pub(crate) fn export(database: &Database, directory: &Path, destination: &Path) 
         let copy = Connection::open(snapshot.path())?;
         copy.execute_batch(
             "PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
-            DELETE FROM settings WHERE key IN ('steam_api_key','rawg_api_key'); VACUUM;",
+            DELETE FROM settings WHERE key IN ('steam_api_key','rawg_api_key','gdrive_client_secret','gdrive_refresh_token'); VACUUM;",
         )?;
     }
     let mut temporary = NamedTempFile::new_in(parent)?;

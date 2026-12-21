@@ -1134,6 +1134,82 @@ pub(crate) async fn import_backup(
 }
 
 #[tauri::command]
+pub(crate) async fn get_gdrive_status(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+    check_remote: Option<bool>,
+) -> Result<crate::gdrive::GoogleDriveStatus, String> {
+    library_only(&window)?;
+    crate::gdrive::get_status(database.inner(), check_remote.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_gdrive_config(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+    client_id: String,
+    client_secret: Option<String>,
+    auto_backup: bool,
+) -> Result<crate::gdrive::GoogleDriveStatus, String> {
+    library_only(&window)?;
+    let db = database.inner().clone();
+    query(move || db.save_gdrive_config(&client_id, client_secret.as_deref(), auto_backup)).await?;
+    crate::gdrive::get_status(database.inner(), false).await
+}
+
+#[tauri::command]
+pub(crate) async fn connect_gdrive(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+) -> Result<crate::gdrive::GoogleDriveStatus, String> {
+    library_only(&window)?;
+    crate::gdrive::connect(&app, database.inner()).await
+}
+
+#[tauri::command]
+pub(crate) async fn disconnect_gdrive(
+    window: WebviewWindow,
+    database: State<'_, Database>,
+) -> Result<crate::gdrive::GoogleDriveStatus, String> {
+    library_only(&window)?;
+    let db = database.inner().clone();
+    query(move || db.disconnect_gdrive()).await?;
+    crate::gdrive::get_status(database.inner(), false).await
+}
+
+#[tauri::command]
+pub(crate) async fn gdrive_backup_now(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+) -> Result<crate::gdrive::GoogleDriveStatus, String> {
+    library_only(&window)?;
+    crate::gdrive::backup_now(&app, database.inner()).await
+}
+
+#[tauri::command]
+pub(crate) async fn gdrive_restore_backup(
+    window: WebviewWindow,
+    app: AppHandle,
+    database: State<'_, Database>,
+) -> Result<(), String> {
+    library_only(&window)?;
+    crate::gdrive::restore_backup(&app, database.inner()).await
+}
+
+#[tauri::command]
+pub(crate) async fn open_gdrive_console_page(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    library_only(&window)?;
+    app.opener()
+        .open_url(crate::gdrive::CONSOLE_URL, None::<&str>)
+        .map_err(|_| "Could not open Google Cloud Console.".into())
+}
+
+#[tauri::command]
 pub(crate) async fn get_library_stats(
     database: State<'_, Database>,
 ) -> Result<LibraryStats, String> {

@@ -232,6 +232,108 @@ impl Database {
         .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())
     }
+
+    pub fn gdrive_settings(&self) -> Result<crate::gdrive::StoredGoogleDrive, String> {
+        let connection = self.connection()?;
+        let mut out = crate::gdrive::StoredGoogleDrive::default();
+        let mut query = connection
+            .prepare_cached(
+                "SELECT key, CAST(value AS TEXT) FROM settings WHERE key IN (
+                    'gdrive_client_id','gdrive_client_secret','gdrive_refresh_token',
+                    'gdrive_account_email','gdrive_file_id','gdrive_auto_backup','gdrive_last_backup_at'
+                )",
+            )
+            .map_err(|error| error.to_string())?;
+        let mut rows = query.query([]).map_err(|error| error.to_string())?;
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            let key: String = row.get(0).map_err(|error| error.to_string())?;
+            let value: Option<String> = row.get(1).map_err(|error| error.to_string())?;
+            let value = value.unwrap_or_default();
+            match key.as_str() {
+                "gdrive_client_id" => out.client_id = value,
+                "gdrive_client_secret" => out.client_secret = value,
+                "gdrive_refresh_token" => out.refresh_token = value,
+                "gdrive_account_email" if !value.trim().is_empty() => {
+                    out.account_email = Some(value)
+                }
+                "gdrive_file_id" if !value.trim().is_empty() => out.file_id = Some(value),
+                "gdrive_auto_backup" => out.auto_backup = matches!(value.as_str(), "1" | "true"),
+                "gdrive_last_backup_at" if !value.trim().is_empty() => {
+                    out.last_backup_at = Some(value)
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn save_gdrive_config(
+        &self,
+        client_id: &str,
+        client_secret: Option<&str>,
+        auto_backup: bool,
+    ) -> Result<(), String> {
+        let trimmed_id = client_id.trim();
+        let mut connection = self.connection()?;
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        write_setting(&tx, "gdrive_client_id", trimmed_id).map_err(|error| error.to_string())?;
+        if let Some(secret) = client_secret {
+            let trimmed = secret.trim();
+            if !trimmed.is_empty() {
+                write_setting(&tx, "gdrive_client_secret", trimmed)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        write_setting(
+            &tx,
+            "gdrive_auto_backup",
+            if auto_backup { "1" } else { "0" },
+        )
+        .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn save_gdrive_tokens(
+        &self,
+        refresh_token: &str,
+        email: Option<&str>,
+    ) -> Result<(), String> {
+        let mut connection = self.connection()?;
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        write_setting(&tx, "gdrive_refresh_token", refresh_token)
+            .map_err(|error| error.to_string())?;
+        write_setting(&tx, "gdrive_account_email", email.unwrap_or(""))
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn save_gdrive_backup_state(&self, file_id: &str, last_backup_at: &str) -> Result<(), String> {
+        let mut connection = self.connection()?;
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        write_setting(&tx, "gdrive_file_id", file_id).map_err(|error| error.to_string())?;
+        write_setting(&tx, "gdrive_last_backup_at", last_backup_at)
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn disconnect_gdrive(&self) -> Result<(), String> {
+        let mut connection = self.connection()?;
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        tx.execute(
+            "DELETE FROM settings WHERE key IN ('gdrive_refresh_token','gdrive_account_email','gdrive_file_id')",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())
+    }
 }
 
 fn write_theme(transaction: &Transaction<'_>, theme: &ThemeSettings) -> rusqlite::Result<()> {
